@@ -20,7 +20,7 @@ Other games are untested.
 This fork works toward Zelda: Ocarina of Time (title `01003b3f305ea000`,
 version 131072). The profile is [games/oot-test](games/oot-test/profile.ini).
 Each test build on the console is an "EVT" with its own version, and the
-commits are named after it. The latest is EVT163, version `0.1.113-evt163`.
+commits are named after it. The latest is EVT164, version `0.1.114-evt164`.
 [Stage prints](#stage-prints) has a console screenshot of each test run.
 
 ### Where it stands (2026-12-11)
@@ -893,6 +893,44 @@ commits are named after it. The latest is EVT163, version `0.1.113-evt163`.
   - Shader packs are read in one SD request a shader, not three, and the
     log is written in larger pieces
     ([upstream 0.1.4](https://github.com/traumzip/Ounce2NX/commit/5afa1fe)).
+- EVT163's result, on battery (GPU at 614 MHz): the big black rectangle is
+  gone, no buffer query was refused (17911 in EVT162), and free memory
+  never went under 66 MiB. `gpu_mesh_cull` found nothing to drop in the
+  whole run. A frame of the scene's load takes 8 % less time than in
+  EVT162, but the temple hall still takes 76 ms a frame. This run drew
+  textures at up to 512 pixels, not 256: the settings app on the card was
+  0.1.2, which does not know 256 and saved 512. Three things were left,
+  and each has its cause:
+  - Black blocks with stepped edges in the hall, and holes in Link on the
+    Equipment page: each triangle of some draws covered its whole
+    bounding box. NVN's polygon state has four fields. The runtime keeps
+    it as deko3d's rasterizer state, which has more, and Zelda sets its
+    four on a stack object it never initialises. deko3d's "fill
+    rectangle" bit was then whatever the stack held: on in 25 of the 74
+    such states in past stall reports, others in each run. The depth
+    prepass drew those boxes too, so the colour pass, which draws only at
+    equal depth, left the picture behind them.
+  - Menu highlights as big squares: the texture diet read the alpha of
+    grey pictures as their green, and wrote 123 of the menu's textures
+    back opaque. The squares had been there since the first diet.
+  - The pass that looked like a 10 ms shadow map is the graphics queue
+    waiting for the compute queue's fog.
+
+  EVT164:
+  - A polygon state is bound without the fields NVN does not have. The
+    frame pacing lines count the states that had the leftover bit. A
+    triangle's box has twice its area, so this should also save time.
+  - The 13 files with the broken menu textures are built again and go in
+    `movies.pack`. The diet's reader is fixed, and checks itself with a
+    known block.
+  - `compact_raw` (EVT157, until now only for mesh and task shaders) goes
+    over the vertex, pixel and compute shaders that read memory through
+    raw addresses: 2108 shaders, 527 MB of code down to 221 MB. The
+    fog's compute shader and the mist's pixel shader are among them.
+  - A mesh draw that the game's condition rejects still runs one mesh
+    workgroup, as a dispatch of none is not known to be safe. That one
+    now only writes unused indices. It ran the whole shader before: 58 to
+    440 us a draw, for 16 to 25 draws a frame.
 
 ### Stage prints
 
@@ -927,6 +965,8 @@ while the scene loaded. EVT152's test took no screenshot.
 | EVT160 | <img src="docs/zelda-evt/evt160.jpg" width="320" alt="EVT160"> | Temple hall reached with no GPU fault; black rectangle still there (pool 73 refused at 52 MiB free), then out of memory: packing had lost the service's passes. |
 | EVT161 | <img src="docs/zelda-evt/evt161.jpg" width="320" alt="EVT161"> | Temple hall with no crash and memory holding up; the black rectangle stays even with pool 73's buffers on their own blocks; slow (117 ms frames: the service packed for 350 ms at a time). |
 | EVT162 | <img src="docs/zelda-evt/evt162.jpg" width="320" alt="EVT162"> | Faster again (87 ms a frame with the load), but packing fell behind: smeared patches on the floor, buffers without memory; a second run ended out of memory. The black rectangle's corner is the exact centre of the screen: a zero vertex in the depth prepass. |
+| EVT163 | <img src="docs/zelda-evt/evt163.jpg" width="320" alt="EVT163"> | On battery: the big black rectangle is gone, memory holds up. Dark slivers by the right staircase remain, and in some frames black blocks with stepped edges. 76 ms a frame. |
+| EVT163 | <img src="docs/zelda-evt/evt163-menu.jpg" width="320" alt="EVT163, Equipment page"> | The Equipment page: highlights as big squares (menu textures that lost their alpha), and holes in Link (triangles drawn as their bounding boxes). |
 
 ### What it took
 

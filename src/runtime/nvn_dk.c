@@ -2234,7 +2234,10 @@ static bool bisect_shader(NvnShader *s)
     return s->bisect >= 2 && o2n_bisect_skips(g_bisect_phase, s->bisect - 2u);
 }
 
-/* Whether the phase now leaves out a draw with these programs bound. */
+/* Polygon states bound since the start, and those whose word had deko3d's
+   fill rectangle bit set (rast_bind). Service thread. */
+static uint64_t g_poly_binds, g_poly_fill;
+
 /* The rasterizer state the game's polygon state gives, with rasterizer
    discard, depth clamp and NVN2's provoking vertex mode set apart from it. */
 static void rast_bind(DkCmdBuf cb, const NvnReplayState *rs)
@@ -2242,12 +2245,23 @@ static void rast_bind(DkCmdBuf cb, const NvnReplayState *rs)
     DkRasterizerState s = rs->rast;
     s.rasterizerEnable = !rs->rast_discard;
     s.depthClampEnable = rs->depth_clamp;
+    /* NVN's polygon state has four fields: cull face, front face, polygon
+       mode and offset enables (nvn_state.c's setters). Zelda sets all four
+       on a stack object without nvnPolygonStateSetDefaults, so deko3d's
+       other fields in the same word hold what the stack held. Up to EVT163
+       fill rectangle was on in a third of the words the stall reports show,
+       others from run to run: each triangle of those draws covered its whole
+       bounding box, in the depth prepass too, and the colour pass (equal
+       depth) then left black blocks with stepped edges. */
+    s.fillRectangleEnable = 0;
+    s.polygonSmoothEnableMask = 0;
     if (rs->provoking) {
         s.provokingVertex = rs->provoking == 1 ? DkProvokingVertex_First : DkProvokingVertex_Last;
     }
     dkCmdBufBindRasterizerState(cb, &s);
 }
 
+/* Whether the phase now leaves out a draw with these programs bound. */
 static bool bisect_leaves_out(const NvnReplayState *rs)
 {
     for (uint32_t st = 0; st < DkStage_MaxGraphics; st++) {
@@ -18163,6 +18177,12 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
     case OP_POLYGON: {
         const RecWords *r = pl;
         memcpy(&rs->rast, r->words, 4);
+        g_poly_binds++;
+        if (rs->rast.fillRectangleEnable && !g_poly_fill++) {
+            O2N_INFO("NVN: the game's polygon state 0x%x has deko3d's fill rectangle bit set, which "
+                     "NVN's polygon state does not have; it is bound without it, at present %lu",
+                     r->words[0], (unsigned long)g_presents_seen);
+        }
         rast_bind(cb, rs);
         break;
     }
@@ -22310,6 +22330,9 @@ static void fp_pass_log(uint64_t n)
              g_clear_skip_mode == O2N_CLEAR_SKIP_OFF         ? "off"
              : g_clear_skip_mode == O2N_CLEAR_SKIP_ALTERNATE ? "alternate"
                                                              : "on");
+    O2N_INFO("frame pacing: polygon states bound since the start: %lu, %lu of them with the fill "
+             "rectangle bit left over (bound without it)",
+             (unsigned long)g_poly_binds, (unsigned long)g_poly_fill);
     {
         char dis[256];
         size_t dl = 0;
