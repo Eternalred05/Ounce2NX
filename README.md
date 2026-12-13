@@ -20,7 +20,7 @@ Other games are untested.
 This fork works toward Zelda: Ocarina of Time (title `01003b3f305ea000`,
 version 131072). The profile is [games/oot-test](games/oot-test/profile.ini).
 Each test build on the console is an "EVT" with its own version, and the
-commits are named after it. The latest is EVT165, version `0.1.115-evt165`.
+commits are named after it. The latest is EVT166, version `0.1.116-evt166`.
 [Stage prints](#stage-prints) has a console screenshot of each test run.
 
 ### Where it stands (2026-12-11)
@@ -373,6 +373,10 @@ commits are named after it. The latest is EVT165, version `0.1.115-evt165`.
     unless shader code was uploaded since the queue's last full one.
     `alternate` switches with every frame pacing summary, to measure both
     in one run.
+  - `game_mode = console | handheld` (EVT166) is the console mode the
+    game is told. With `handheld` the game keeps its handheld settings
+    when docked too. The runtime's own picture and the clocks still follow
+    the console.
 - EVT136: the program and texture tables grow in the GPU arena. In EVT135
   the runtime heap (80 MiB) was full in gameplay, a new program block
   failed, and the game crashed. The frame pacing summary now shows what
@@ -975,6 +979,24 @@ commits are named after it. The latest is EVT165, version `0.1.115-evt165`.
     are timed again, and a separate checker found no hazard in their 28
     million instructions. The mist's and the fog's shaders also look up
     each record's address once, not once a load.
+- EVT165's result, docked (GPU at 922 MHz), so not comparable with
+  EVT164's run on battery: the player saw no blink, and none of the 638
+  gameplay frames watched was dark in any of the nine places. That does
+  not prove the blink gone: the run was short, and the new resize was not
+  in use. 0 of the 8256 gameplay clears known to be false would have run.
+  The least free memory was 161 MiB. But a frame took 90 to 100 ms:
+  - Docked, the game renders at 427x240 and picks another shader of its
+    neural upscaler, `d99fbeeb53d38847`. The stand-in knew only two, so
+    the whole network ran: 32 ms a frame.
+  - Docked, the fog volumes are five times larger.
+  - `gpu_data_invalidate` made no difference that can be told from the
+    noise.
+
+  EVT166:
+  - The light resize stands in for all 52 of the game's upscaler shaders
+    (one for each scale and preset). They have the same interface: one
+    texture in, one image out.
+  - `game_mode = handheld`, described above.
 
 ### Stage prints
 
@@ -1013,6 +1035,7 @@ while the scene loaded. EVT152's test took no screenshot.
 | EVT163 | <img src="docs/zelda-evt/evt163-menu.jpg" width="320" alt="EVT163, Equipment page"> | The Equipment page: highlights as big squares (menu textures that lost their alpha), and holes in Link (triangles drawn as their bounding boxes). |
 | EVT164 | <img src="docs/zelda-evt/evt164.jpg" width="320" alt="EVT164"> | On battery: the hall is whole, with no blocks, streaks or ghosting. Edges are jagged, and the whole screen blinks black now and then (not in a still). 68 to 70 ms a frame. |
 | EVT164 | <img src="docs/zelda-evt/evt164-menu.jpg" width="320" alt="EVT164, Equipment page"> | The Equipment page is right: highlights with their shapes, and Link whole. |
+| EVT165 | <img src="docs/zelda-evt/evt165.jpg" width="320" alt="EVT165"> | Docked: the hall is whole with clean edges, from 427x240, because the game's whole neural upscaler ran. No blink seen. 90 to 100 ms a frame. |
 
 ### What it took
 

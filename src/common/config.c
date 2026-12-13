@@ -1255,6 +1255,14 @@ bool o2n_game_info_load(O2nGameInfo *gi, const char *path)
             } else if (!gi->data_invalidate_bad_line) {
                 gi->data_invalidate_bad_line = lineno;
             }
+        } else if (strcmp(key, "game_mode") == 0) {
+            static const char *const k_gm[] = {"console", "handheld"};
+            int i2 = lookup(val, k_gm, 2);
+            if (i2 >= 0) {
+                gi->game_handheld = (uint32_t)i2;
+            } else if (!gi->game_mode_bad_line) {
+                gi->game_mode_bad_line = lineno;
+            }
         } else if (strcmp(key, "gpu_clear_known") == 0) {
             static const char *const k_ck[] = {"off", "probe", "on"}; /* O2N_CLEAR_KNOWN_* */
             int i2 = lookup(val, k_ck, 3);

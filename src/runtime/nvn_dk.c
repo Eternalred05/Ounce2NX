@@ -15326,12 +15326,33 @@ static void copy_image(NvnQueueHost *q, const RecTarget *src, DkImageView *sv, D
    EVT165: the resize follows edges and sharpens (shaders/upnnedge_csh.glsl),
    with the game's own sampler; the bilinear one stays for a sampler that
    does not filter or repeats. Neither needs the texture's registration: the
-   ids of about a quarter of the frames are past the table (nvn.c reg_entry). */
+   ids of about a quarter of the frames are past the table (nvn.c reg_entry).
+   EVT166: the game has 52 of these networks, one for each scale and preset.
+   EVT165's player was docked, where the scene was 427x240: the dispatch was
+   d99fbeeb53d38847, not one of the two known here, and the whole network ran
+   (32 ms a frame at 922 MHz). All 52 have the same interface: one 2D texture
+   (handle 8), one 2D image (handle 0x4a), constants in bank 24, and no other
+   output. They are every compute shader of the pack with emulated matrix
+   products. */
 #include "upnn_csh_dksh.h"
 #include "upnnedge_csh_dksh.h"
 #define NN_ALONG 1.0f /* smoothing along an edge, 0 to 1 */
 #define NN_SHARP 1.0f /* sharpening, 0 to 1.5 */
-static const uint64_t k_nn_up[] = {0x7c511cc23ff85d14ull, 0xfa3033d05c0a41d6ull};
+static const uint64_t k_nn_up[] = {
+    0x0253bd17deceee79ull, 0x028bd0b187f7342cull, 0x04135bb812a0d66eull, 0x14c10aa70b81f04eull,
+    0x17c6bd35f159a957ull, 0x18f53257e4a46245ull, 0x196dfe02185a7518ull, 0x1de2a54f4b81e4e0ull,
+    0x2f9bca45ef842a3bull, 0x37121447f861a7d3ull, 0x3bed6a425f72e4d6ull, 0x3fe6b091bb8c40ceull,
+    0x45f7364945aff920ull, 0x48d00da84b3484dfull, 0x49e67caae643e42aull, 0x4aa7eec58d2fa656ull,
+    0x4acef5afefba098bull, 0x54c6b94ddf539d9full, 0x57cdcd5913bd385full, 0x6160882513197af3ull,
+    0x725bcf5c3f4bb3f3ull, 0x7a5a51af95b27ae5ull, 0x7c511cc23ff85d14ull, 0x87bdc29ac7ce9adbull,
+    0x8df148d58b7cbe8eull, 0x927ceaf3cf1be240ull, 0x9327ea56aafa15b9ull, 0xa326e7353ec81e2cull,
+    0xaa1243f635baa8e8ull, 0xaad7ea7e5c02f41dull, 0xabef20ad0d9a9b12ull, 0xadd52a00627e7e84ull,
+    0xaec4dfce7ab3cefaull, 0xb106afba1a18faa9ull, 0xbdb298c6aa71a298ull, 0xc16ce0c879c981a3ull,
+    0xc78798281d3519c1ull, 0xc8b20adc9d4978e0ull, 0xcaf3a6e1b2f70605ull, 0xd8fffc05afaaa981ull,
+    0xd99fbeeb53d38847ull, 0xe16733ed9a14fc7aull, 0xe30678db92cf66ffull, 0xe4b49569547e3d47ull,
+    0xe9213c7fba8ccf93ull, 0xf0c1f33f84b619dcull, 0xf407ab4429b8eae6ull, 0xf54f031dbc6f65f5ull,
+    0xfa3033d05c0a41d6ull, 0xfb5038f1befcd03bull, 0xfbe679b956a85e1full, 0xfdeb898427db8562ull,
+};
 static uint64_t g_nn_runs, g_nn_refused;
 static DkShader g_upnn[2];      /* 0 the bilinear resize, 1 the edge-following one */
 static uint8_t g_upnn_state[2]; /* 0 not made yet, 1 ready, 2 failed */

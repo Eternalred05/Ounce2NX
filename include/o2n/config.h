@@ -664,6 +664,14 @@ typedef struct {
 #define O2N_DATA_INVALIDATE_ALTERNATE 2u
     uint32_t data_invalidate;
     uint32_t data_invalidate_bad_line;
+    /* game_mode = console | handheld (console, EVT166): what am's
+       GetOperationMode and GetPerformanceMode answer the game. handheld:
+       always handheld, also when docked, so the game keeps its lighter
+       handheld settings (Zelda's docked fog volumes are five times larger).
+       The runtime's own picture and the clocks still follow the console. An
+       invalid line sets game_mode_bad_line; the boot refuses. */
+    uint32_t game_handheld;
+    uint32_t game_mode_bad_line;
     /* gpu_cached_pools = uncached | cached: how the GPU memory blocks over
        the game's CPU-cached memory pools map their memory for the CPU
        (O2N_CACHED_POOLS_*). The Switch 2's nvnMemoryPoolFlushMappedRange

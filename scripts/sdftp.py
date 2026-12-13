@@ -579,6 +579,18 @@ def read_data_invalidate(path):
     return v
 
 
+def read_game_mode(path):
+    """The profile's 'game_mode = console|handheld' value, or None."""
+    lines = read_key_lines(path, "game_mode")
+    if not lines:
+        return None
+    at, v = lines[-1]
+    v = v.strip()
+    if v not in ("console", "handheld"):
+        die("%s: game_mode must be console or handheld" % at)
+    return v
+
+
 def read_depth_equal(path):
     """The profile's 'gpu_depth_equal = equal|lequal' value, or None."""
     lines = read_key_lines(path, "gpu_depth_equal")
@@ -1417,7 +1429,7 @@ def ini_text(profile):
             print("game.ini: %s = %s" % (key, v))
     bw = read_on_off(profile, "gpu_black_watch")
     if bw:
-        info += "# Whether every frame is checked for black in five places (o2n/config.h).\n"
+        info += "# Whether every frame is checked for black in nine places (o2n/config.h).\n"
         info += "gpu_black_watch = %s\n" % bw
         print("game.ini: gpu_black_watch = %s" % bw)
     ck = read_clear_known(profile)
@@ -1430,6 +1442,11 @@ def ini_text(profile):
         info += "# Whether data invalidations leave the instruction cache alone (o2n/config.h).\n"
         info += "gpu_data_invalidate = %s\n" % di
         print("game.ini: gpu_data_invalidate = %s" % di)
+    gm = read_game_mode(profile)
+    if gm:
+        info += "# The console mode the game is told (o2n/config.h).\n"
+        info += "game_mode = %s\n" % gm
+        print("game.ini: game_mode = %s" % gm)
     cp = read_cached_pools(profile)
     if cp:
         info += "# How the game's CPU-cached memory pools are mapped for the CPU (docs/profile.md).\n"
