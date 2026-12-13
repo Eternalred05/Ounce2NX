@@ -20,7 +20,7 @@ Other games are untested.
 This fork works toward Zelda: Ocarina of Time (title `01003b3f305ea000`,
 version 131072). The profile is [games/oot-test](games/oot-test/profile.ini).
 Each test build on the console is an "EVT" with its own version, and the
-commits are named after it. The latest is EVT162, version `0.1.112-evt162`.
+commits are named after it. The latest is EVT163, version `0.1.113-evt163`.
 [Stage prints](#stage-prints) has a console screenshot of each test run.
 
 ### Where it stands (2026-12-11)
@@ -352,6 +352,10 @@ commits are named after it. The latest is EVT162, version `0.1.112-evt162`.
     finite position before the draw, and the frame pacing lines count them
     for each mesh shader. Since EVT154 they also count the mesh draws it
     leaves unchecked. It needs no new pack.
+  - `gpu_mesh_cond = on` (EVT163) puts a task-fed mesh draw's tasks under
+    the game's conditional rendering, not only the draw itself. A
+    rejected draw launches no mesh workgroups. It needs
+    `gpu_mesh_task_args`, and no new pack.
 - EVT136: the program and texture tables grow in the GPU arena. In EVT135
   the runtime heap (80 MiB) was full in gameplay, a new program block
   failed, and the game crashed. The frame pacing summary now shows what
@@ -827,6 +831,68 @@ commits are named after it. The latest is EVT162, version `0.1.112-evt162`.
   it, at most every 250 ms, like the service's passes did, reading at
   low priority on three cores. Packing keeps its pace, and the service
   answers the game meanwhile.
+- EVT162's result: the service is free again (87 ms a frame on average in
+  the window that holds the scene's load, where EVT161 took 117; 52 ms in
+  a lighter scene, at 614 MHz). But packing got too slow, and the black
+  rectangle stayed.
+  - A stage at low priority packed 7-19 MiB where EVT161's packed 17-19:
+    each pause found only some 7 chunks ready. Free memory went down to
+    38 MiB, and 17911 buffer queries got no memory: smeared patches on
+    the floor that EVT161 did not have. A tester's run in Kokiri Forest
+    also packed too little
+    ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1)).
+  - A second run ended out of memory at the hall's door: 66 MiB free
+    went to none in 4 s. Packing writes into memory of its own, and with
+    none free it had no page to write to, so it stopped for good.
+  - Each block of the black rectangle has one corner at the exact centre
+    of the screen, where the Switch 1 draws a vertex that was left all
+    zero. It is already in the depth prepass: depth is wrong there, and
+    the colour pass, which draws only at equal depth, leaves it black.
+
+  A study of upstream 0.1.4, its forks and this runtime then found the
+  likely cause, and time spent for nothing. EVT163 takes these in, each
+  with its own line in the log:
+  - The shader compiler (uam) made `x * -3` into `5x + 1`. Mesh shader
+    bc9d26e2, behind the white streaks, and its depth-only twin e6df2f14
+    both number their vertices that way: some triangles would name
+    vertices nobody wrote. Fix by [P4rfa1t](https://github.com/P4rfa1t/Ounce2NX/commit/7749df3b493be0c4cd6a09cf1158491cd26d917b).
+  - The same compiler left out the last block of some shaders that return
+    early, an endless loop on the GPU when drawn (43 in the pack, none
+    seen in the hall). Fix by [nmorgowicz](https://github.com/nmorgowicz/Ounce2NX/commit/10db3ac1bfeb4ff52b1fe8b0212e97b827ad6c77)
+    and, on their own, [P4rfa1t](https://github.com/P4rfa1t/Ounce2NX/commit/96ed2e95316f6f9708768348a3f32314737e07aa).
+  - A scan of the compiled shaders named 1139 with one of the two faults,
+    and all of them changed when compiled again. The 6 mesh, 1070 vertex
+    and 42 pixel shaders are in the fix pack, and the one compute shader
+    that never ended. The other 20 compute shaders wait for a test of
+    their own, as they may do work they skip today. 6240 shaders the scan
+    left out were compiled again too: none changed.
+  - The ground cover's colour draw ran 11 of its tasks and its depth draw
+    48, of some 91 the game asks for: an indirect draw only ran those
+    sure to fit. Where only the depth was drawn, the colour pass left the
+    picture black. Both now run up to 256.
+  - `gpu_mesh_cond`: a mesh draw the game's occlusion condition rejects
+    launches no mesh workgroups. Until now only the draw itself was
+    skipped, after its whole compute work: 9.4 ms in EVT156's timed
+    frame, 4.9 ms in EVT162's.
+  - `gpu_mesh_cull` also checks depth-only mesh shaders whose header was
+    not read (the tester's idea), which will tell if e6df2f14 still has
+    such vertices. Shaders that never drop anything are checked less.
+  - Command memory that ends past its pool is used up to the pool's end,
+    not refused whole. Refused, it made 30 to 48 command buffers a run
+    lose their draws. Fix by [ad3333m](https://github.com/ad3333m/Ounce2NX/commit/16b96f3158c602ce0ab0befd54eb53b219cd1fc3).
+  - Packed data may now go over the end of a 64 KiB page. Until now a
+    chunk packed to more than half a page wasted most of the rest: in
+    EVT161's load, 120 MiB more packed took 106 MiB more store. 4 MiB of
+    empty pages also stay ready, so packing goes on with nothing free.
+  - Packing reads longer before each pause, so each pause packs more.
+    Below 96 MiB free it reads above the game's priority (the tester's
+    idea), away from the game's main core and only while it finds enough,
+    and below 64 MiB it does not wait to be asked. A request that came
+    during a stage is no longer lost, and memory for a render target
+    waits for the packing it asked for.
+  - Shader packs are read in one SD request a shader, not three, and the
+    log is written in larger pieces
+    ([upstream 0.1.4](https://github.com/traumzip/Ounce2NX/commit/5afa1fe)).
 
 ### Stage prints
 
@@ -860,6 +926,7 @@ while the scene loaded. EVT152's test took no screenshot.
 | EVT157 | <img src="docs/zelda-evt/evt157.jpg" width="320" alt="EVT157"> | Compact raw helpers: faster mesh shaders, no fault. Black rectangles over the hall: pool 73 buffers without GPU memory (the map was refused at 108 MiB free). |
 | EVT160 | <img src="docs/zelda-evt/evt160.jpg" width="320" alt="EVT160"> | Temple hall reached with no GPU fault; black rectangle still there (pool 73 refused at 52 MiB free), then out of memory: packing had lost the service's passes. |
 | EVT161 | <img src="docs/zelda-evt/evt161.jpg" width="320" alt="EVT161"> | Temple hall with no crash and memory holding up; the black rectangle stays even with pool 73's buffers on their own blocks; slow (117 ms frames: the service packed for 350 ms at a time). |
+| EVT162 | <img src="docs/zelda-evt/evt162.jpg" width="320" alt="EVT162"> | Faster again (87 ms a frame with the load), but packing fell behind: smeared patches on the floor, buffers without memory; a second run ended out of memory. The black rectangle's corner is the exact centre of the screen: a zero vertex in the depth prepass. |
 
 ### What it took
 
@@ -1002,7 +1069,24 @@ Nintendo. Game names belong to their owners.
 ## Credits
 
 - [traumzip](https://github.com/traumzip): Ounce2NX itself, which this
-  fork builds on
+  fork builds on; the Zelda port also takes the shader packs' unbuffered
+  reads and the log's larger buffer from 0.1.4
+  ([5afa1fe](https://github.com/traumzip/Ounce2NX/commit/5afa1fe))
+- [P4rfa1t](https://github.com/P4rfa1t/Ounce2NX): the shader compiler's
+  products by negative constants
+  ([7749df3](https://github.com/P4rfa1t/Ounce2NX/commit/7749df3b493be0c4cd6a09cf1158491cd26d917b))
+  and the exit of shaders that return early
+  ([96ed2e9](https://github.com/P4rfa1t/Ounce2NX/commit/96ed2e95316f6f9708768348a3f32314737e07aa))
+- [nmorgowicz](https://github.com/nmorgowicz/Ounce2NX): the same exit fix,
+  in the form used here
+  ([10db3ac](https://github.com/nmorgowicz/Ounce2NX/commit/10db3ac1bfeb4ff52b1fe8b0212e97b827ad6c77))
+- [ad3333m](https://github.com/ad3333m/Ounce2NX): command memory that ends
+  past its pool
+  ([16b96f3](https://github.com/ad3333m/Ounce2NX/commit/16b96f3158c602ce0ab0befd54eb53b219cd1fc3))
+- [WhiteCoreWebUI](https://github.com/WhiteCoreWebUI): Zelda tests on
+  another Switch 1 and findings used here: the check of depth-only mesh
+  shaders, and packing at a higher priority when memory is short
+  ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1))
 - [devkitPro](https://devkitpro.org/), [libnx](https://github.com/switchbrew/libnx),
   deko3d and uam: toolchain, system library and graphics
 - [nxnative](https://github.com/seedds/nxnative): the video decoder

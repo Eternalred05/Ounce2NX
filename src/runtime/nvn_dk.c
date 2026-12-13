@@ -927,11 +927,27 @@ const char *o2n_nvn_game_dir(void)
     return g_game_dir;
 }
 
+/* A file read in blocks: no stdio buffer (traumzip/Ounce2NX 0.1.4). newlib's
+   buffer is 1 KiB here (libnx gives files no block size). A buffered fseek
+   fills it at the aligned offset, a large fread then goes straight to the
+   caller's memory, and the buffer is filled once more after it: three file
+   system requests for a pack entry. Unbuffered it is one. EVT162's service
+   thread spent 11.3 ms a frame reading shaders in the window after the
+   scene's load. */
+static FILE *open_unbuffered(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        setvbuf(f, NULL, _IONBF, 0);
+    }
+    return f;
+}
+
 /* One part; false when it is missing or unreadable (logged unless missing
    and optional). */
 static bool pack_open_part(const char *path, bool required, PackPart *pp)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_unbuffered(path);
     if (!f) {
         if (required) {
             O2N_ERR("NVN: no shader pack at %s; nothing will be drawn", path);
@@ -983,7 +999,7 @@ static void sbuf_fix_open(void)
     if (snprintf(path, sizeof(path), "%s/%s", g_game_dir, O2N_SBUF_NAME) >= (int)sizeof(path)) {
         return;
     }
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_unbuffered(path);
     if (!f) {
         O2N_INFO("NVN: no %s: the pack's storage buffer slots are used as they are",
                  O2N_SBUF_NAME);
@@ -1546,7 +1562,7 @@ static void pf_main(void *arg)
         if (ix) {
             uint32_t n = (uint32_t)(part - g_packs);
             if (!g_pf.f[n] && part->path) {
-                g_pf.f[n] = fopen(part->path, "rb");
+                g_pf.f[n] = open_unbuffered(part->path);
             }
             buf = g_pf.f[n] ? malloc(size) : NULL;
             if (buf && (fseek(g_pf.f[n], (long)ix->off, SEEK_SET) != 0 ||
@@ -3596,14 +3612,32 @@ static uint32_t gpu_commit_room(NvnPoolHost *h, uint32_t slot, uint64_t addr, ui
    (128 kept); queue 1 read a 960x540 target there, the channel failed and
    the game stopped. A buffer without room only draws wrong (the stand-in
    block), so these runs keep VPOOL_HEADROOM instead, after the same
-   reclaim pass. */
+   reclaim pass. Since EVT162 that pass leaves its packing to the supervisor,
+   and finds nothing while the supervisor is in a stage: a refused run is
+   tried again for up to VPOOL_TRIES times O2N_COMMIT_OOM_WAIT_NS. */
 #define VPOOL_HEADROOM (16ull << 20)
+#define VPOOL_TRIES 100u
 
 uint32_t o2n_nvn_commit(NvnPoolHost *h, uint32_t slot, uint64_t addr, uint64_t size)
 {
     g_commit_room_cap = VPOOL_HEADROOM;
-    uint32_t rc = gpu_commit(h, slot, addr, size);
+    uint32_t rc = gpu_commit(h, slot, addr, size), tries = 0;
+    while (rc == k_fail && tries < VPOOL_TRIES) {
+        tries++;
+        svcSleepThread((s64)O2N_COMMIT_OOM_WAIT_NS);
+        rc = gpu_commit(h, slot, addr, size);
+    }
     g_commit_room_cap = 0;
+    if (tries) {
+        static uint32_t waits;
+        const uint32_t n = ++waits;
+        if (n <= 8 || !(n & (n - 1))) {
+            O2N_INFO("NVN: memory pool %u: 0x%lx bytes of a virtual pool's pages %s after %u "
+                     "tries %lu ms apart (%u such runs)",
+                     slot, (unsigned long)size, rc ? "got no GPU memory" : "mapped", tries,
+                     (unsigned long)(O2N_COMMIT_OOM_WAIT_NS / 1000000ull), n);
+        }
+    }
     return rc;
 }
 
@@ -5134,7 +5168,7 @@ static void prekey_open(void)
         (int)sizeof(g_prekey_path)) {
         return;
     }
-    FILE *f = fopen(g_prekey_path, "rb");
+    FILE *f = open_unbuffered(g_prekey_path);
     if (!f) {
         O2N_INFO("NVN: no %s: shader code is given back as the game sets each shader",
                  O2N_PREKEY_NAME);
@@ -5217,7 +5251,7 @@ static void prekey_pool(uint32_t slot, NvnPoolHost *h)
     uint32_t n = pp->n;
     O2nPrekeyEntry *e = malloc((size_t)n * sizeof(*e));
     uint8_t *go = malloc(n);
-    FILE *f = fopen(g_prekey_path, "rb");
+    FILE *f = open_unbuffered(g_prekey_path);
     long at = (long)(sizeof(O2nPrekeyHeader) + (size_t)g_nprekey * sizeof(O2nPrekeyPool) +
                      (size_t)pp->first * sizeof(*e));
     bool ok = e && go && f && fseek(f, at, SEEK_SET) == 0 && fread(e, sizeof(*e), n, f) == n;
@@ -9047,6 +9081,23 @@ void o2n_nvn_set_mesh_cull(bool on)
     g_mesh_cull = on;
 }
 
+/* gpu_mesh_cond (o2n/config.h, EVT163): a task-fed draw's limit of tasks
+   starts at 0 in its task parameters, and the real one is pushed under the
+   game's condition (rc_begin) right before the task dispatch: deko3d's
+   PushData goes through the 3D engine's inline-to-memory methods, which the
+   render enable drops too (EVT126's fault, EVT127). A rejected draw's tasks
+   then launch nothing: one dummy mesh workgroup and a draw of no indices.
+   EVT156's and EVT162's timed frames spent 9.4 and 4.9 ms in the mesh
+   dispatches of two or three draws whose draw step took 0 us. The counts
+   (tt_take) come from a word of the mesh trail pushed the same way. */
+static bool g_mesh_cond;
+static uint64_t g_mcond_draws, g_mcond_seen, g_mcond_go;
+
+void o2n_nvn_set_mesh_cond(bool on)
+{
+    g_mesh_cond = on;
+}
+
 static DkShader g_meshfix;
 static uint8_t g_meshfix_state; /* 0 not made yet, 1 ready, 2 failed */
 static uint64_t g_pass_first; /* the pass summaries' start (below, pass_frame) */
@@ -9790,11 +9841,27 @@ static void meshfix_run(DkCmdBuf cb, DkGpuAddr rec, DkGpuAddr par)
    does not cache, and its frames took 80 ms in the room where EVT150's took
    48: since EVT154 only a thread that dropped a primitive adds to the
    counters. The mesh draws left unchecked (MCULL_SKIP_KEYS shaders whose
-   position words are not known) are counted on the CPU and logged too. */
+   position words are not known) are counted on the CPU and logged too.
+
+   Since EVT163 a shader of 4 words a vertex whose header was not read (its
+   code was given back first: 22372 of EVT162's 23136 mesh draws) is checked
+   too: such a vertex is its position (WhiteCoreWebUI's idea, issue #1 of
+   arthur-moebios/Ounce2NX). bc9d26e29a45e6b6's depth-only twin,
+   e6df2f14035e7be7, is one: its slivers in the depth prepass would reject the
+   colour behind them, black boxes with a corner at the screen's centre. A
+   shader that dropped nothing in its first MCULL_LEARN checks is checked in
+   one frame of MCULL_EVERY from then on, until it drops something: frames,
+   not draws, or a shader drawn 4 times a frame would have the same one of
+   them checked every time. The last slot, shared by the shaders past the
+   others, is always checked. */
 #include "meshcull_csh_dksh.h"
 
 #define MCULL_KEYS 64u
-#define MCULL_SKIP_KEYS 8u
+#define MCULL_SKIP_KEYS 16u
+#define MCULL_LEARN 256u
+#define MCULL_EVERY 16u
+static uint32_t g_mcull_checks[MCULL_KEYS];
+static uint64_t g_mcull_spared;
 static DkShader g_mcull;
 static uint8_t g_mcull_state; /* 0 not made yet, 1 ready, 2 failed */
 static DkMemBlock g_mcull_mb;
@@ -9889,8 +9956,11 @@ static void mesh_cull(DkCmdBuf cb, const NvnProgHost *p, const NvnShader *ms, Dk
                       bool gpu_n, uint32_t n, DkBufExtents vtx, DkBufExtents idx, bool indexed)
 {
     const NvnMeshInfo *mi = &p->mi;
-    if (!mi->sph_words || mi->sph_words != mi->words || !mi->pos_all ||
-        mi->pos_word + 4u > mi->words) {
+    uint32_t pos_word = mi->pos_word;
+    if (!mi->sph_words && mi->words == 4u) {
+        pos_word = 0; /* depth only: the vertex is the position */
+    } else if (!mi->sph_words || mi->sph_words != mi->words || !mi->pos_all ||
+               mi->pos_word + 4u > mi->words) {
         /* Its position's words are not known (the code was given back
            before its program was set) or not all four there. */
         if (!g_mcull_unknown++) {
@@ -9906,8 +9976,15 @@ static void mesh_cull(DkCmdBuf cb, const NvnProgHost *p, const NvnShader *ms, Dk
     if (!mcull_ready()) {
         return;
     }
-    const uint32_t w[7] = {mi->max_v, mi->words, mi->pos_word, mi->max_p, mi->verts,
-                           indexed ? 0u : 0xFFFFFFFFu, mcull_slot(ms->key)};
+    const uint32_t slot = mcull_slot(ms->key), seen = g_mcull_checks[slot]++;
+    if (slot < MCULL_KEYS - 1u && seen >= MCULL_LEARN &&
+        (g_presents_seen + slot) % MCULL_EVERY && !g_mcull_cnt[slot * 4u + 1u] &&
+        !g_mcull_cnt[slot * 4u + 2u]) {
+        g_mcull_spared++;
+        return;
+    }
+    const uint32_t w[7] = {mi->max_v, mi->words, pos_word, mi->max_p, mi->verts,
+                           indexed ? 0u : 0xFFFFFFFFu, slot};
     DkGpuAddr cp = mesh_params(cb, w, 7);
     if (!cp) {
         return;
@@ -9948,7 +10025,7 @@ static void mcull_log(void)
                      i < g_mcull_keys ? "" : " and others", d[0] + d[1], d[0], d[1]);
         }
     }
-    char sk[200] = "";
+    char sk[MCULL_SKIP_KEYS * 28u] = "";
     size_t at = 0;
     for (uint32_t i = 0; i < g_mcull_skip_keys && at < sizeof(sk); i++) {
         if (!g_mcull_skip_n[i]) {
@@ -9959,12 +10036,14 @@ static void mcull_log(void)
         at = w > 0 ? at + (size_t)w : sizeof(sk);
     }
     memset(g_mcull_skip_n, 0, sizeof(g_mcull_skip_n));
-    O2N_INFO("frame pacing: gpu_mesh_cull: %lu primitives dropped (%lu all-zero, %lu not finite) "
-             "in %lu checked mesh draws (%u mesh shaders); %lu mesh draws not checked (their "
-             "shader's position words not known)%s",
+    O2N_INFO_LONG("frame pacing: gpu_mesh_cull: %lu primitives dropped (%lu all-zero, %lu not finite) "
+             "in %lu checked mesh draws (%u mesh shaders), %lu left out of shaders that drop "
+             "none; %lu mesh draws not checked (their shader's position words not known)%s",
              (unsigned long)(zero + nf), (unsigned long)zero, (unsigned long)nf,
-             (unsigned long)g_mcull_batches, g_mcull_keys, (unsigned long)g_mcull_skipped, sk);
+             (unsigned long)g_mcull_batches, g_mcull_keys, (unsigned long)g_mcull_spared,
+             (unsigned long)g_mcull_skipped, sk);
     g_mcull_batches = 0;
+    g_mcull_spared = 0;
     g_mcull_skipped = 0;
 }
 
@@ -10512,6 +10591,7 @@ typedef struct {
     uint64_t par, tpar, tb, out; /* GPU addresses: parameters, task parameters, payloads+map, outputs */
     uint32_t present, prog, out_size, tb_size, n, tn;
     uint8_t task, copy;
+    uint8_t cond; /* gpu_mesh_cond: its tasks wait for the game's condition */
 } TtDraw;
 static DkMemBlock g_tt_mb;
 static DkGpuAddr g_tt_gpu;
@@ -10519,8 +10599,16 @@ static volatile TtMark *g_tt_cpu;
 static uint8_t g_tt_state; /* 0 not made yet, 1 ready, 2 failed */
 static uint64_t g_tt_n;    /* mesh draws marked */
 static TtDraw g_tt_d[TT_SLOTS];
-#define TT_BYTES ((TT_SLOTS * TT_STEPS * sizeof(TtMark) + DK_MEMBLOCK_ALIGNMENT - 1) & \
+/* After the marks, a word a slot: gpu_mesh_cond's, 1 when the game's
+   condition let the draw's tasks go. */
+#define TT_GO_AT (TT_SLOTS * TT_STEPS * sizeof(TtMark))
+#define TT_BYTES ((TT_GO_AT + TT_SLOTS * 4u + DK_MEMBLOCK_ALIGNMENT - 1) & \
                   ~(size_t)(DK_MEMBLOCK_ALIGNMENT - 1))
+
+static volatile uint32_t *tt_go(uint32_t d)
+{
+    return (volatile uint32_t *)((volatile uint8_t *)g_tt_cpu + TT_GO_AT) + d;
+}
 
 /* gpu_trails (o2n/config.h). The mesh trail adds about 860 timestamp reports
    a frame in Zelda; the compute trail (below) a wait for every dispatch of
@@ -10571,6 +10659,11 @@ static uint32_t tt_take(void)
         g_tt_cpu[d * TT_STEPS + s].value = 0;
         g_tt_cpu[d * TT_STEPS + s].ts = 0;
     }
+    if (g_tt_d[d].cond) {
+        g_mcond_seen++;
+        g_mcond_go += *tt_go(d) != 0;
+    }
+    *tt_go(d) = 0;
     memset(&g_tt_d[d], 0, sizeof(g_tt_d[d]));
     g_tt_d[d].seq = g_tt_n++;
     g_tt_d[d].present = (uint32_t)g_presents_seen;
@@ -10805,10 +10898,22 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
     }
     /* Tasks a batch: as many as could each launch a mesh workgroup per
        thread into the room. More are left to the next batch (a direct
-       draw) or out (an indirect one: MESH_TASK_MAX at most). */
+       draw). An indirect draw has no next batch, so what did not fit was
+       left out, and how much depended on the words a vertex: up to EVT162
+       the ground cover's colour draw (mesh bc9d26e29a45e6b6) ran 11 tasks
+       and its depth draw (e6df2f14035e7be7) 48, of the 91 that EVT135 read
+       in their record. Where only the depth was drawn, the colour pass
+       (equal depth) drew nothing. It runs what its payloads have room for
+       (a quarter of the ring, MESH_TASK_MAX at most); EVT135's 48 tasks
+       launched 52 mesh workgroups, and the wrapper leaves out those past
+       cap. */
     uint32_t nt = 0;
     if (ts) {
         nt = cap / p->mi.t_threads;
+        if (r->ind) {
+            const uint32_t room = (MESH_RING / 4u) / p->mi.t_payload;
+            nt = room > nt ? room : nt;
+        }
         nt = nt < 1u ? 1u : nt > MESH_TASK_MAX ? MESH_TASK_MAX : nt;
     }
     DkPrimitive prim = p->mi.verts == 1   ? DkPrimitive_Points
@@ -10890,7 +10995,8 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
         if (ts) {
             /* The task shader's workgroups: their payloads and the mesh
                workgroups they launch (tools/shaders/o2n_mesh.py wrap_task). */
-            uint32_t tw[16] = {r->ind ? 0u : r->first + done, 0, nt, tn};
+            const bool gate = g_mesh_cond && targs && rs->render_cond;
+            uint32_t tw[16] = {r->ind ? 0u : r->first + done, 0, gate ? 0u : nt, tn};
             tw[14] = cap;
             tw[15] = tpw;
             if (targs) {
@@ -10923,6 +11029,21 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
             static bool zero_logged;
             const uint32_t zsz = tpw < 1024u ? tpw * 4u : 4096u;
             dkCmdBufPushData(cb, tb, k_zero_payload, zsz);
+            if (gate) {
+                /* gpu_mesh_cond. Before the barrier, which lets the tasks
+                   (and an indirect draw's meshfix, which clamps with the
+                   same word) read it. */
+                static const uint32_t k_go = 1;
+                bool rcg = rc_begin(q);
+                dkCmdBufPushData(cb, tpar + 8, &nt, 4);
+                if (td < TT_SLOTS) {
+                    dkCmdBufPushData(cb, g_tt_gpu + TT_GO_AT + td * 4u, &k_go, 4);
+                    g_tt_d[td].cond = 1;
+                }
+                rc_end(q, rcg);
+                g_rc_draws--; /* not one of the game's */
+                g_mcond_draws++;
+            }
             dkCmdBufBarrier(cb, DkBarrier_Full, DkInvalidateFlags_Shader);
             rcw_clear(qi);
             if (!zero_logged) {
@@ -13057,6 +13178,8 @@ static uint32_t g_rb_df_used;
 #define PT_MARKS 1024u
 #define PT_PASSES 480u
 #define PT_TOP 24u
+#define PT_BY_MESH 48u /* mesh shaders summed in the timed frame, and logged */
+#define PT_BY_LINES 16u
 #define PT_TOP_DRAWS 12u
 typedef struct {
     uint32_t pass, m0, m1, draws, mesh, dispatches, tex, w, h, q;
@@ -13347,7 +13470,7 @@ static void pt_log(void)
                 last = t1 > last ? t1 : last;
             }
         }
-        uint64_t span = last > first ? (last - first) / 1000u : 0;
+        uint64_t span = last > first ? gpu_us(last - first) : 0;
         O2N_INFO("NVN pass time: frame %lu: %u passes timed (%u not reached, %u not marked); queue 1: "
                  "%u passes, %lu.%03lu ms in them, %lu.%03lu ms from the first one's start to the last "
                  "one's end; queues 2-4: %lu, %lu, %lu us in %u, %u, %u passes",
@@ -13379,6 +13502,15 @@ static void pt_log(void)
     if (g_tt_state == 1) {
         uint64_t step[TT_STEPS] = {0}, all = 0, topv[PT_TOP_DRAWS] = {0};
         uint32_t nd = 0, nmiss = 0, top[PT_TOP_DRAWS] = {0}, nt = 0;
+        /* EVT163: the frame's time for each mesh shader, and what the game's
+           condition rejected (gpu_mesh_cond). */
+        static struct {
+            uint64_t key, us, step[TT_STEPS], no_us;
+            uint32_t n, cond, no;
+        } by[PT_BY_MESH];
+        uint32_t nby = 0, ncond = 0, nno = 0;
+        uint64_t no_us = 0;
+        memset(by, 0, sizeof(by));
         const uint64_t n = g_tt_n, lo = n > TT_SLOTS ? n - TT_SLOTS : 0;
         for (uint64_t s = lo; s < n; s++) {
             const uint32_t d = (uint32_t)(s % TT_SLOTS);
@@ -13390,6 +13522,27 @@ static void pt_log(void)
             if (!tt_steps(d, ds, &tot)) {
                 nmiss++;
                 continue;
+            }
+            uint32_t b = 0;
+            while (b < nby && by[b].key != t->mesh_key) {
+                b++;
+            }
+            if (b == nby && nby < PT_BY_MESH) {
+                by[nby++].key = t->mesh_key;
+            }
+            const bool no = t->cond && !*tt_go(d);
+            ncond += t->cond;
+            nno += no;
+            no_us += no ? tot : 0;
+            if (b < nby) {
+                by[b].n++;
+                by[b].us += tot;
+                by[b].cond += t->cond;
+                by[b].no += no;
+                by[b].no_us += no ? tot : 0;
+                for (uint32_t k = 1; k < TT_STEPS; k++) {
+                    by[b].step[k] += ds[k];
+                }
             }
             nd++;
             all += tot;
@@ -13405,6 +13558,28 @@ static void pt_log(void)
                      (unsigned long)g_rb_frame, nd, (unsigned long)all, (unsigned long)step[1],
                      (unsigned long)step[2], (unsigned long)step[3], (unsigned long)step[4],
                      (unsigned long)step[5], nmiss);
+            O2N_INFO("NVN mesh time: frame %lu: %u of them with their tasks under the game's "
+                     "condition (gpu_mesh_cond), %u rejected by it, %lu us in those; %u mesh shaders",
+                     (unsigned long)g_rb_frame, ncond, nno, (unsigned long)no_us, nby);
+        }
+        for (uint32_t k = 0; k < PT_BY_LINES; k++) {
+            uint32_t best = nby;
+            for (uint32_t i = 0; i < nby; i++) {
+                if (by[i].n && (best == nby || by[i].us > by[best].us)) {
+                    best = i;
+                }
+            }
+            if (best == nby) {
+                break;
+            }
+            O2N_INFO("NVN mesh time:   mesh shader %016lx: %u draws, %lu us (task %lu, mesh %lu, copy "
+                     "%lu, draw %lu); %u under a condition, %u rejected, %lu us in those",
+                     (unsigned long)by[best].key, by[best].n, (unsigned long)by[best].us,
+                     (unsigned long)(by[best].step[1] + by[best].step[2]),
+                     (unsigned long)by[best].step[3], (unsigned long)by[best].step[4],
+                     (unsigned long)by[best].step[5], by[best].cond, by[best].no,
+                     (unsigned long)by[best].no_us);
+            by[best].n = 0;
         }
         for (uint32_t k = 0; k < nt; k++) {
             const TtDraw *t = &g_tt_d[top[k]];
@@ -13413,11 +13588,13 @@ static void pt_log(void)
             /* EVT156: each step's share, to tell the mesh shader's work from
                the draw's pixels. */
             O2N_INFO("NVN mesh time:   #%lu: %lu us (task %lu, meshfix %lu, mesh %lu, copy %lu, draw "
-                     "%lu); task %016lx mesh %016lx pixel %016lx, room for %u workgroups, %u tasks%s",
+                     "%lu); task %016lx mesh %016lx pixel %016lx, room for %u workgroups, %u "
+                     "tasks%s%s",
                      (unsigned long)t->seq, (unsigned long)topv[k], (unsigned long)ds[1],
                      (unsigned long)ds[2], (unsigned long)ds[3], (unsigned long)ds[4],
                      (unsigned long)ds[5], (unsigned long)t->task_key, (unsigned long)t->mesh_key,
-                     (unsigned long)t->ps_key, t->n, t->tn, t->ind ? ", indirect" : "");
+                     (unsigned long)t->ps_key, t->n, t->tn, t->ind ? ", indirect" : "",
+                     !t->cond ? "" : *tt_go(top[k]) ? ", condition held" : ", rejected");
         }
     }
     mg_log(g_rb_frame);
@@ -22580,6 +22757,13 @@ static void fp_window_log(void)
              (unsigned long)h[1], (unsigned long)h[2], (unsigned long)h[3], (unsigned long)h[4],
              (unsigned long)h[5], (unsigned long)h[6]);
     mcull_log();
+    if (g_mcond_draws) {
+        O2N_INFO("frame pacing: gpu_mesh_cond: %lu task-fed mesh draws under the game's condition; of "
+                 "the %lu read back, %lu launched their mesh workgroups and %lu were rejected",
+                 (unsigned long)g_mcond_draws, (unsigned long)g_mcond_seen,
+                 (unsigned long)g_mcond_go, (unsigned long)(g_mcond_seen - g_mcond_go));
+        g_mcond_draws = g_mcond_seen = g_mcond_go = 0;
+    }
     if (g_vpw.frames) {
         O2N_INFO("frame pacing: scene size (each frame's viewport with the most draws on render "
                  "targets with colour and depth, at least 320 wide) in %u frames: smallest %ux%u, largest %ux%u, last %ux%u",
