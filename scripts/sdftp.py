@@ -555,6 +555,30 @@ def read_cond_wait(path):
     return v
 
 
+def read_clear_known(path):
+    """The profile's 'gpu_clear_known = off|probe|on' value, or None."""
+    lines = read_key_lines(path, "gpu_clear_known")
+    if not lines:
+        return None
+    at, v = lines[-1]
+    v = v.strip()
+    if v not in ("off", "probe", "on"):
+        die("%s: gpu_clear_known must be off, probe or on" % at)
+    return v
+
+
+def read_data_invalidate(path):
+    """The profile's 'gpu_data_invalidate = off|on|alternate' value, or None."""
+    lines = read_key_lines(path, "gpu_data_invalidate")
+    if not lines:
+        return None
+    at, v = lines[-1]
+    v = v.strip()
+    if v not in ("off", "on", "alternate"):
+        die("%s: gpu_data_invalidate must be off, on or alternate" % at)
+    return v
+
+
 def read_depth_equal(path):
     """The profile's 'gpu_depth_equal = equal|lequal' value, or None."""
     lines = read_key_lines(path, "gpu_depth_equal")
@@ -1391,6 +1415,21 @@ def ini_text(profile):
             info += "# %s (o2n/config.h).\n" % note
             info += "%s = %s\n" % (key, v)
             print("game.ini: %s = %s" % (key, v))
+    bw = read_on_off(profile, "gpu_black_watch")
+    if bw:
+        info += "# Whether every frame is checked for black in five places (o2n/config.h).\n"
+        info += "gpu_black_watch = %s\n" % bw
+        print("game.ini: gpu_black_watch = %s" % bw)
+    ck = read_clear_known(profile)
+    if ck:
+        info += "# What happens to a conditional clear known to be false (o2n/config.h).\n"
+        info += "gpu_clear_known = %s\n" % ck
+        print("game.ini: gpu_clear_known = %s" % ck)
+    di = read_data_invalidate(profile)
+    if di:
+        info += "# Whether data invalidations leave the instruction cache alone (o2n/config.h).\n"
+        info += "gpu_data_invalidate = %s\n" % di
+        print("game.ini: gpu_data_invalidate = %s" % di)
     cp = read_cached_pools(profile)
     if cp:
         info += "# How the game's CPU-cached memory pools are mapped for the CPU (docs/profile.md).\n"

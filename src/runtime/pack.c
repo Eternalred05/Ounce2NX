@@ -992,7 +992,7 @@ void o2n_pack_log(bool final)
     if (!g_on || (!g_st.packs && !final)) {
         return;
     }
-    O2N_INFO("memory packing: %lu MiB packed now (%lu MiB of it the game's own memory) in %lu "
+    O2N_INFO_LONG("memory packing: %lu MiB packed now (%lu MiB of it the game's own memory) in %lu "
              "MiB of store (%lu packs in all, %lu of the game's own memory; packed to %lu%%); "
              "came back: %lu by touch, %lu for an SVC or a pool (%lu of the game's own); %lu "
              "dropped; %lu left for good; %u own segments",
@@ -1034,7 +1034,7 @@ void o2n_pack_log_stage(uint64_t ns, uint64_t scanned, uint64_t read, uint32_t r
     if (k > 40 && k % 25) {
         return;
     }
-    O2N_INFO("memory packing: stage %lu: %lu ms, %lu chunks passed, %lu read, %u ready, %lu MiB "
+    O2N_INFO_LONG("memory packing: stage %lu: %lu ms, %lu chunks passed, %lu read, %u ready, %lu MiB "
              "packed in %u pauses%s; now %lu MiB packed (%lu own) in %lu MiB of store; in all "
              "%lu first reads or changed, %lu not cold yet, %lu not worth it, %lu changed "
              "before the pause, %lu unreadable, %lu came back (%lu by touch)",

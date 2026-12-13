@@ -20,7 +20,7 @@ Other games are untested.
 This fork works toward Zelda: Ocarina of Time (title `01003b3f305ea000`,
 version 131072). The profile is [games/oot-test](games/oot-test/profile.ini).
 Each test build on the console is an "EVT" with its own version, and the
-commits are named after it. The latest is EVT164, version `0.1.114-evt164`.
+commits are named after it. The latest is EVT165, version `0.1.115-evt165`.
 [Stage prints](#stage-prints) has a console screenshot of each test run.
 
 ### Where it stands (2026-12-11)
@@ -356,6 +356,23 @@ commits are named after it. The latest is EVT164, version `0.1.114-evt164`.
     the game's conditional rendering, not only the draw itself. A
     rejected draw launches no mesh workgroups. It needs
     `gpu_mesh_task_args`, and no new pack.
+  - `gpu_black_watch = on` (EVT165) reads every frame back at 16x9 in
+    nine places, from the scene to the screen, without waiting. The log
+    names the places that turned dark, the first of them being the stage
+    that failed, and counts the conditional clears that ran and what
+    reached each big pass. A diagnostic.
+  - `gpu_clear_known = off | probe | on` (EVT165) is about a clear under
+    a condition on a flag that the same submit already reported 0: it is
+    known not to run. `probe` leaves the clear out and still sends its
+    condition, so the watch can tell whether the GPU would have run it.
+    `on` sends nothing.
+  - `gpu_data_invalidate = off | on | alternate` (EVT165): deko3d's
+    shader cache invalidation drops instructions as well as data and
+    constants. With this on, the runtime's own invalidations (its
+    constant rings, the steps of a mesh draw) keep the instructions,
+    unless shader code was uploaded since the queue's last full one.
+    `alternate` switches with every frame pacing summary, to measure both
+    in one run.
 - EVT136: the program and texture tables grow in the GPU arena. In EVT135
   the runtime heap (80 MiB) was full in gameplay, a new program block
   failed, and the game crashed. The frame pacing summary now shows what
@@ -931,6 +948,33 @@ commits are named after it. The latest is EVT164, version `0.1.114-evt164`.
     workgroup, as a dispatch of none is not known to be safe. That one
     now only writes unused indices. It ran the whole shader before: 58 to
     440 us a draw, for 16 to 25 draws a frame.
+- EVT164's result, on battery: the menus are right, and the temple hall
+  stands whole, with no ghosting and no blocks. 5 to 6 % of the polygon
+  states had the leftover bit. The hall takes 68 to 70 ms a frame, 76 in
+  EVT163, and memory never went under 66 MiB free. Left: the whole screen
+  goes black for an instant now and then, edges are jagged, and it is
+  slow. The present probe reads 1 frame in 600, and saw no black one.
+
+  EVT165:
+  - The black-frame watch, `gpu_clear_known = probe` and
+    `gpu_data_invalidate = alternate`, described above. WhiteCoreWebUI
+    saw black blinks in Kokiri Forest too, with the HUD still on them, so
+    the watch follows the 3D picture's stages, before the HUD.
+  - The resize's parameters have a place of their own, outside the ring
+    of constants that each frame writes over.
+  - Zelda's own anti-aliasing (SMAA) did nothing: its edge weights were
+    all zero in 54 readbacks. uam encoded an atomic on a bound image in
+    the form that takes the image's handle from a register, and nothing
+    had written that register. The three shaders that use one are built
+    again.
+  - The neural upscaler's stand-in resize, from 569x320 to 1280x720, now
+    follows edges and sharpens, in place of plain bilinear.
+  - uam gave barrier 5 to every load once its six were taken, so a run
+    of loads waited for each result before the next load. Loads now share
+    barriers. Only scheduling bits change: 5273 shaders in the fix pack
+    are timed again, and a separate checker found no hazard in their 28
+    million instructions. The mist's and the fog's shaders also look up
+    each record's address once, not once a load.
 
 ### Stage prints
 
@@ -967,6 +1011,8 @@ while the scene loaded. EVT152's test took no screenshot.
 | EVT162 | <img src="docs/zelda-evt/evt162.jpg" width="320" alt="EVT162"> | Faster again (87 ms a frame with the load), but packing fell behind: smeared patches on the floor, buffers without memory; a second run ended out of memory. The black rectangle's corner is the exact centre of the screen: a zero vertex in the depth prepass. |
 | EVT163 | <img src="docs/zelda-evt/evt163.jpg" width="320" alt="EVT163"> | On battery: the big black rectangle is gone, memory holds up. Dark slivers by the right staircase remain, and in some frames black blocks with stepped edges. 76 ms a frame. |
 | EVT163 | <img src="docs/zelda-evt/evt163-menu.jpg" width="320" alt="EVT163, Equipment page"> | The Equipment page: highlights as big squares (menu textures that lost their alpha), and holes in Link (triangles drawn as their bounding boxes). |
+| EVT164 | <img src="docs/zelda-evt/evt164.jpg" width="320" alt="EVT164"> | On battery: the hall is whole, with no blocks, streaks or ghosting. Edges are jagged, and the whole screen blinks black now and then (not in a still). 68 to 70 ms a frame. |
+| EVT164 | <img src="docs/zelda-evt/evt164-menu.jpg" width="320" alt="EVT164, Equipment page"> | The Equipment page is right: highlights with their shapes, and Link whole. |
 
 ### What it took
 
@@ -1139,7 +1185,11 @@ Nintendo. Game names belong to their owners.
   loaded
 - [libvpx](https://chromium.googlesource.com/webm/libvpx): movie decoding
 - [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR):
-  upscaling
+  upscaling, and the edge direction and length formulas of Zelda's resize
+  (EVT165)
+- [Mesa](https://gitlab.freedesktop.org/mesa/mesa)'s NAK compiler,
+  Ryujinx's decoder tables and yuzu's instruction list: the encoding of
+  Maxwell's image atomics (EVT165)
 - Timothy Lottes' FXAA 3.11: the anti-aliasing algorithm
 - [borealis](https://github.com/xfangfang/borealis): the settings app and
   desktop app UI

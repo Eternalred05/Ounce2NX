@@ -1562,6 +1562,14 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
              "must be on or off",
              O2N_GAME_INFO_NAME, gi->mesh_bad_line);
     }
+    if (gi->watch_bad_line) {
+        FAIL("%s line %u: gpu_black_watch must be on or off, gpu_clear_known off, probe or on",
+             O2N_GAME_INFO_NAME, gi->watch_bad_line);
+    }
+    if (gi->data_invalidate_bad_line) {
+        FAIL("%s line %u: gpu_data_invalidate must be off, on or alternate", O2N_GAME_INFO_NAME,
+             gi->data_invalidate_bad_line);
+    }
     if (gi->cached_pools_bad_line) {
         FAIL("%s line %u: gpu_cached_pools must be uncached or cached", O2N_GAME_INFO_NAME,
              gi->cached_pools_bad_line);
@@ -2307,6 +2315,24 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     o2n_nvn_set_mesh_indexed(gi->mesh_indexed != 0);
     o2n_nvn_set_mesh_cull(gi->mesh_cull != 0);
     o2n_nvn_set_mesh_cond(gi->mesh_cond != 0);
+    o2n_nvn_set_black_watch(gi->black_watch != 0);
+    o2n_nvn_set_clear_known(gi->clear_known);
+    o2n_nvn_set_data_invalidate(gi->data_invalidate);
+    if (gi->data_invalidate != O2N_DATA_INVALIDATE_OFF) {
+        O2N_INFO("%s: the runtime's shader cache invalidations leave the instruction cache alone "
+                 "unless code was uploaded%s (gpu_data_invalidate %s)",
+                 O2N_GAME_INFO_NAME,
+                 gi->data_invalidate == O2N_DATA_INVALIDATE_ON ? "" : ", in turns (alternate)",
+                 gi->data_invalidate == O2N_DATA_INVALIDATE_ON ? "on" : "alternate");
+    }
+    if (gi->black_watch || gi->clear_known) {
+        O2N_INFO("%s: black-frame watch %s (gpu_black_watch), conditional clears known to be "
+                 "false %s (gpu_clear_known)",
+                 O2N_GAME_INFO_NAME, gi->black_watch ? "on" : "off",
+                 gi->clear_known == O2N_CLEAR_KNOWN_ON      ? "not sent"
+                 : gi->clear_known == O2N_CLEAR_KNOWN_PROBE ? "left out, their condition sent"
+                                                            : "sent");
+    }
     if (gi->mesh_cond) {
         O2N_INFO("%s: task-fed mesh draws under the game's conditional rendering launch their mesh "
                  "workgroups only when the condition holds (gpu_mesh_cond on%s)",

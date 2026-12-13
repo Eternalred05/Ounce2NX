@@ -636,6 +636,34 @@ typedef struct {
     uint32_t mesh_cull;
     uint32_t mesh_cond;
     uint32_t mesh_bad_line;
+    /* gpu_black_watch = on|off (off, EVT165): every frame is read back at
+       16x9 in nine places, from the scene's colour pass to the swapchain
+       image, without waiting, and the log names the place that turned dark;
+       each of the game's conditional clears leaves a mark that says whether
+       it ran. gpu_clear_known = off | probe | on (O2N_CLEAR_KNOWN_*; off):
+       a clear under a condition on a flag the same submit already reported 0
+       is known not to run. probe leaves it out but still sends its condition
+       (with gpu_black_watch, its mark tells whether the GPU would have run
+       it); on sends nothing. An invalid line sets watch_bad_line; the boot
+       refuses. */
+#define O2N_CLEAR_KNOWN_OFF 0u
+#define O2N_CLEAR_KNOWN_PROBE 1u
+#define O2N_CLEAR_KNOWN_ON 2u
+    uint32_t black_watch;
+    uint32_t clear_known;
+    uint32_t watch_bad_line;
+    /* gpu_data_invalidate = off | on | alternate (off, EVT165): whether the
+       runtime's own shader cache invalidations (its constant rings, the mesh
+       steps, the waits after compute work) leave the instruction cache alone
+       when no shader code was uploaded since the queue's last full one
+       (O2N_DATA_INVALIDATE_*). The game's barriers stay as they are.
+       alternate switches with every frame pacing summary. An invalid line
+       sets data_invalidate_bad_line; the boot refuses. */
+#define O2N_DATA_INVALIDATE_OFF 0u
+#define O2N_DATA_INVALIDATE_ON 1u
+#define O2N_DATA_INVALIDATE_ALTERNATE 2u
+    uint32_t data_invalidate;
+    uint32_t data_invalidate_bad_line;
     /* gpu_cached_pools = uncached | cached: how the GPU memory blocks over
        the game's CPU-cached memory pools map their memory for the CPU
        (O2N_CACHED_POOLS_*). The Switch 2's nvnMemoryPoolFlushMappedRange
