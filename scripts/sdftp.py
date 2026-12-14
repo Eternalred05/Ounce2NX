@@ -591,6 +591,18 @@ def read_game_mode(path):
     return v
 
 
+def read_memory_pack(path):
+    """The profile's 'memory_pack = on|off|own' value, or None."""
+    lines = read_key_lines(path, "memory_pack")
+    if not lines:
+        return None
+    at, v = lines[-1]
+    v = v.strip()
+    if v not in ("on", "off", "own"):
+        die("%s: memory_pack must be on, off or own" % at)
+    return v
+
+
 def read_depth_equal(path):
     """The profile's 'gpu_depth_equal = equal|lequal' value, or None."""
     lines = read_key_lines(path, "gpu_depth_equal")
@@ -1398,7 +1410,14 @@ def ini_text(profile):
         info += "# The depth test of draws that test depth equal without writing it (o2n/config.h).\n"
         info += "gpu_depth_equal = %s\n" % deq
         print("game.ini: gpu_depth_equal = %s" % deq)
-    for key, hi, note in (("memory_backoff_ms", 60000,
+    mpk = read_memory_pack(profile)
+    if mpk:
+        info += "# Which of the game's memory is packed when little is free (o2n/config.h).\n"
+        info += "memory_pack = %s\n" % mpk
+        print("game.ini: memory_pack = %s" % mpk)
+    for key, hi, note in (("memory_pack_steady", 1024,
+                           "MiB free below which packing goes on between the passes, 0 for never"),
+                          ("memory_backoff_ms", 60000,
                            "How long reclaim packing or service passes that found nothing stay off"),
                           ("gpu_map_headroom_mib", 1024,
                            "MiB left free for the game when lazy memory is mapped for the GPU"),

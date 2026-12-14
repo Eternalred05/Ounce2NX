@@ -1586,6 +1586,10 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         FAIL("%s line %u: memory_pack must be on, off or own", O2N_GAME_INFO_NAME,
              gi->memory_pack_bad_line);
     }
+    if (gi->memory_pack_steady_bad_line) {
+        FAIL("%s line %u: memory_pack_steady must be MiB, 0 to 1024", O2N_GAME_INFO_NAME,
+             gi->memory_pack_steady_bad_line);
+    }
     if (gi->shader_swap_bad_line) {
         FAIL("%s line %u: shader_swap must be '[@<option>] <key> <key> [note]' (an option "
              "declared above, two different keys of 16 hex digits, at most %u lines)",
@@ -2563,6 +2567,14 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         if (gi->memory_pack_own) {
             o2n_pack_lazy_off();
         }
+        o2n_reclaim_set_steady(gi->memory_pack_steady_mib);
+        O2N_INFO("%s: memory_pack %s; steady packing %s (memory_pack_steady %u)",
+                 O2N_GAME_INFO_NAME,
+                 gi->memory_pack_off   ? "off"
+                 : gi->memory_pack_own ? "own (the lazy heap is left out)"
+                                       : "on (the lazy heap and the game's own memory)",
+                 gi->memory_pack_steady_mib ? "below that many MiB free" : "off",
+                 gi->memory_pack_steady_mib);
         if (!o2n_commit_start((uint64_t)gi->lazy_heap_mib << 20, shift)) {
             O2N_ERR("lazy memory is not available; the game gets the real heap");
         } else {

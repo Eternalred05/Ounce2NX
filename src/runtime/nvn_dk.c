@@ -2574,8 +2574,8 @@ static DkMemBlock g_support, g_dummy_mem;
    part per stage, updated in command order with dkCmdBufPushConstants
    (pipelined with the draws). Compute: the 3D engine's constant updates do not
    order with compute jobs, so each new table goes to the next slot of a ring
-   the CPU writes; a slot is not written again until the ring comes round, so
-   queues can share it. */
+   the CPU writes; a slot is not written again until the ring comes round, and
+   none is kept in use that long (C0_RING_OLD), so queues can share it. */
 #define C0_ROW 0x10u
 #define C0_SSBO_SLOTS 16u
 #define C0_TABLE (C0_ROW * C0_SSBO_SLOTS)
@@ -2595,6 +2595,7 @@ static DkMemBlock g_c0_ring;
 static uint32_t g_c0_cs_rows[C0_SSBO_SLOTS][4];
 static uint32_t g_c0_ring_off = C0_RING_KEPT;
 static DkGpuAddr g_c0_cs_slot; /* the ring slot holding g_c0_cs_rows, 0 none */
+static uint64_t g_c0_cs_at;    /* g_c0_ring_total when it was written */
 /* The workgroup counts in g_c0_cs_slot, and those the next compute dispatch
    wants there (~0u each: an indirect dispatch, whose counts the GPU copies in
    from its buffer after the slot is written). */
@@ -2614,6 +2615,7 @@ static uint64_t g_c0_groups_sent, g_c0_groups_copied;
 #define C2_GFX_BASE (DkStage_MaxGraphics * C0_GFX_SIZE)
 #define C0_GFX_BLOCK (C2_GFX_BASE + DkStage_MaxGraphics * C2_SIZE)
 static DkGpuAddr g_c2_cs_slot; /* the ring slot holding g_c2_cs_words, 0 none */
+static uint64_t g_c2_cs_at;    /* g_c0_ring_total when it was written */
 static uint32_t g_c2_cs_words[O2N_PACK_C2_END / 4];
 
 /* Bank 24 (nvn_pack.h O2N_PACK_CBUF_PUSH) for compute shaders: the push
@@ -2621,17 +2623,62 @@ static uint32_t g_c2_cs_words[O2N_PACK_C2_END / 4];
    replay's NvnReplayState push_cs), in a slot of the compute ring written
    anew when they differ from the last slot's, as bank 2's. */
 static DkGpuAddr g_push_cs_slot; /* the ring slot holding g_push_cs_bytes, 0 none */
+static uint64_t g_push_cs_at;    /* g_c0_ring_total when it was written */
 static uint8_t g_push_cs_bytes[NVN_PUSH_CS_SIZE];
 static uint64_t g_push_cs_slots;
 
 static uint32_t g_nn_npar; /* sets of parameters in the kept bytes (nn_params) */
 
+/* How far (in bytes taken) the ring may move on while a bank keeps using the
+   slot it wrote: past that its block is written anew, the same or not, and a
+   queue's compute bindings are sent again. Both together keep the last use of
+   a slot at least 1.7 MiB of ring before the CPU writes over it. EVT166's
+   black watch saw the CPU at most 0.3 MiB ahead of the GPU in settled play,
+   0.6 in the first frames of a scene and 1.3 (1290 KiB) at the most.
+   Up to EVT166 a slot was kept as long as its block stayed the same, and only
+   the ring coming round ended that: the dispatches replayed just before still
+   read the slot when the CPU, a frame ahead of the GPU, wrote over it. In
+   Zelda bank 24 is read by the three SMAA passes alone (the upscaler, its
+   other reader, runs as the resize), with the same 0x74 bytes every frame: one
+   slot a round, near the ring's start. Written over in time, it gave SMAA's
+   last pass limits of 0, so it stored nothing, and the upscaler's input kept
+   what its memory held, the raw scene, read as E5BGR9: one black frame in
+   about 5 rounds, the HUD on it. */
+#define C0_RING_OLD (C0_RING_SIZE / 16u)
+
 /* Space for a compute constant block in the ring. When the ring comes
    round, no bank keeps using a slot it wrote before: each writes its next
-   block anew, so a slot is not written again until the ring has come round
-   once since it was last in use. */
+   block anew (and before that: C0_RING_OLD). */
 static uint64_t g_c0_ring_bytes, g_c0_ring_rounds; /* since the last frame pacing summary */
 static uint64_t g_c0_ring_total;                   /* since the start */
+/* Since the last frame pacing summary: blocks written anew for their slot's
+   age, compute bindings sent again for theirs, and the longest the ring moved
+   on from a slot being written to a bind of it. */
+static uint64_t g_cs_aged, g_cs_rebinds, g_cs_oldest;
+
+/* A bank's slot, written when the ring had moved at bytes, must be replaced
+   although its block is still right. */
+static bool cs_slot_old(uint64_t at)
+{
+    if (g_c0_ring_total - at <= C0_RING_OLD) {
+        return false;
+    }
+    g_cs_aged++;
+    return true;
+}
+
+/* A bank's slot goes into a compute shader's bindings. */
+static void cs_slot_used(uint64_t at)
+{
+    if (g_c0_ring_total - at > g_cs_oldest) {
+        g_cs_oldest = g_c0_ring_total - at;
+    }
+}
+
+/* Each queue's last compute bindings (flush_bindings): how far the ring had
+   moved. */
+static uint64_t g_cs_bound_at[NVN_MAX_QUEUES];
+
 static uint32_t cs_ring_take(uint32_t size)
 {
     g_c0_ring_bytes += size;
@@ -2699,14 +2746,16 @@ static DkBufExtents c2_stage(DkCmdBuf cb, NvnReplayState *rs, uint32_t st, uint3
             w[off / 4] = c2_word(rs, ns, off);
             w[off / 4 + 1] = 0;
         }
-        if (!g_c2_cs_slot || memcmp(w, g_c2_cs_words, sizeof(w))) {
+        if (!g_c2_cs_slot || memcmp(w, g_c2_cs_words, sizeof(w)) || cs_slot_old(g_c2_cs_at)) {
             uint32_t off = cs_ring_take(C2_SIZE);
             memcpy((uint8_t *)dkMemBlockGetCpuAddr(g_c0_ring) + off, w, sizeof(w));
             g_c2_cs_slot = dkMemBlockGetGpuAddr(g_c0_ring) + off;
+            g_c2_cs_at = g_c0_ring_total;
             /* The slot may have been read before the ring came round. */
             shader_inval(cb, DkBarrier_None, 0);
             memcpy(g_c2_cs_words, w, sizeof(w));
         }
+        cs_slot_used(g_c2_cs_at);
         return (DkBufExtents){g_c2_cs_slot, C2_SIZE};
     }
     if (!rs->c0_gpu || st >= DkStage_MaxGraphics || ns >= NVN_STAGES) {
@@ -2732,15 +2781,18 @@ static DkBufExtents push_cs_stage(DkCmdBuf cb, const NvnReplayState *rs)
     if (!g_c0_ring) {
         return (DkBufExtents){0, 0};
     }
-    if (!g_push_cs_slot || memcmp(rs->push_cs, g_push_cs_bytes, NVN_PUSH_CS_SIZE)) {
+    if (!g_push_cs_slot || memcmp(rs->push_cs, g_push_cs_bytes, NVN_PUSH_CS_SIZE) ||
+        cs_slot_old(g_push_cs_at)) {
         uint32_t off = cs_ring_take(NVN_PUSH_CS_SIZE);
         memcpy((uint8_t *)dkMemBlockGetCpuAddr(g_c0_ring) + off, rs->push_cs, NVN_PUSH_CS_SIZE);
         g_push_cs_slot = dkMemBlockGetGpuAddr(g_c0_ring) + off;
+        g_push_cs_at = g_c0_ring_total;
         /* The slot may have been read before the ring came round. */
         shader_inval(cb, DkBarrier_None, 0);
         memcpy(g_push_cs_bytes, rs->push_cs, NVN_PUSH_CS_SIZE);
         g_push_cs_slots++;
     }
+    cs_slot_used(g_push_cs_at);
     return (DkBufExtents){g_push_cs_slot, NVN_PUSH_CS_SIZE};
 }
 
@@ -2762,17 +2814,20 @@ static DkBufExtents c0_stage(DkCmdBuf cb, NvnReplayState *rs, uint32_t st, uint3
             return (DkBufExtents){0, 0};
         }
         if (!g_c0_cs_slot || memcmp(rows, g_c0_cs_rows, sizeof(rows)) ||
-            memcmp(g_c0_want_groups, g_c0_cs_groups, sizeof(g_c0_cs_groups))) {
+            memcmp(g_c0_want_groups, g_c0_cs_groups, sizeof(g_c0_cs_groups)) ||
+            cs_slot_old(g_c0_cs_at)) {
             uint32_t off = cs_ring_take(C0_CS_SIZE);
             uint8_t *cpu = (uint8_t *)dkMemBlockGetCpuAddr(g_c0_ring) + off;
             memcpy(cpu + k_c0_ssbo[st], rows, sizeof(rows));
             memcpy(cpu + C0_CS_GROUPS, g_c0_want_groups, sizeof(g_c0_want_groups));
             g_c0_cs_slot = dkMemBlockGetGpuAddr(g_c0_ring) + off;
+            g_c0_cs_at = g_c0_ring_total;
             /* The slot may have been read before the ring came round. */
             shader_inval(cb, DkBarrier_None, 0);
             memcpy(g_c0_cs_rows, rows, sizeof(rows));
             memcpy(g_c0_cs_groups, g_c0_want_groups, sizeof(g_c0_cs_groups));
         }
+        cs_slot_used(g_c0_cs_at);
         return (DkBufExtents){g_c0_cs_slot, C0_CS_SIZE};
     }
     if (!rs->c0_gpu || st >= DkStage_MaxGraphics) {
@@ -2929,6 +2984,7 @@ static uint32_t make_device(uint32_t origin, uint32_t depth)
     g_nn_npar = 0;
     g_c0_cs_slot = 0;
     g_c2_cs_slot = 0;
+    g_push_cs_slot = 0;
     if (!g_c0_ring) {
         O2N_ERR("NVN: the compute constant bank 0 ring: failed (compute shaders reading it "
                 "read nothing)");
@@ -8490,6 +8546,24 @@ static bool flush_bindings(NvnQueueHost *q, bool compute)
         return false;
     }
     q->rs.dirty &= compute ? ~NVN_DIRTY_COMPUTE : ~NVN_DIRTY_GFX;
+    if (compute) {
+        g_cs_bound_at[q - g_nvn.queues] = g_c0_ring_total;
+    }
+    return true;
+}
+
+/* Queue q's compute bindings must be sent before its next dispatch, of shader
+   cs: something changed, the raw-address table may have, or the constant ring
+   has moved on too far since they were sent (C0_RING_OLD). */
+static bool cs_binds_due(const NvnQueueHost *q, const NvnShader *cs)
+{
+    if ((q->rs.dirty & NVN_DIRTY_COMPUTE) || (cs && shader_raw(cs))) {
+        return true;
+    }
+    if (g_c0_ring_total - g_cs_bound_at[q - g_nvn.queues] <= C0_RING_OLD) {
+        return false;
+    }
+    g_cs_rebinds++;
     return true;
 }
 
@@ -15441,13 +15515,23 @@ static bool nn_sampler_linear(const NvnReplayState *rs, uint64_t handle, uint32_
 #define BW_PITCH 640u
 #define BW_MARKS 64u
 #define BW_MARK_SIZE 0x2000u
-#define BW_LOG 128u
+/* Lines for blinks (the places from the upscaler's input on, with the scene
+   before them lit), and for the rest (a loading screen, a fade). */
+#define BW_LOG 192u
+#define BW_LOG_REST 24u
 #define BW_TWICE_LOG 16u
 #define BW_DRAWS 64u
 /* Zelda's fog composite (one draw that writes the whole scene anew) and its
    tone map: the fragment shaders' pack keys. */
 #define BW_FS_COMPOSITE 0x888c1068ac8f7043ull
 #define BW_FS_TONE 0x99d1ecbf2947464bull
+/* SMAA's last pass (compute), which makes the upscaler's input: it reads the
+   tone map's target, SMAA's weights and bank 24, and stores the pixels up to
+   the limits in bank 24's vector 5 (zw) at the offset in vector 6 (xy). With
+   limits of 0 it stores next to nothing. */
+#define BW_CS_RESOLVE 0xa335c1db6270c355ull
+#define BW_RESOLVE_AT (5u * 16u)
+#define BW_RESOLVE_WORDS 8u
 /* Counters at the start and the end of a big pass, 16 bytes a report, in the
    marks' block after the marks. */
 #define BW_PASSES 6u
@@ -15492,6 +15576,12 @@ typedef struct {
     bool pass_open;
     bool raw;         /* the resize's input is E5BGR9, copied as raw words */
     uint64_t ring_at; /* g_c0_ring_total at the frame's start */
+    /* SMAA's last pass (bw_resolve): its dispatches, bank 24's slot in the
+       compute ring (a byte offset) and the words the CPU wrote there for it,
+       read again when the frame's fence is passed; its image and the resize's
+       texture: handle and address in the game's descriptors. */
+    uint32_t resolves, push_at, push[BW_RESOLVE_WORDS];
+    uint64_t out_h, out_a, in_h, in_a;
     uint32_t late; /* clears of the resize's target after the resize */
     DkScissor late_sc;
     uint32_t late_rgba[4];
@@ -15526,9 +15616,10 @@ static struct {
     /* Judged frames. */
     bool dark[BW_PANES];
     uint32_t ref[BW_PANES], run[BW_PANES], mean[BW_PANES];
-    uint32_t lines, twice_lines;
+    uint32_t lines, rest_lines, twice_lines, over_lines;
     /* Since the last frame pacing summary. */
     uint64_t frames, lost, ndark[BW_PANES], clears, ran, known, twice, left;
+    uint64_t resolves, over, apart;
 } g_bw;
 
 void o2n_nvn_set_black_watch(bool on)
@@ -15607,6 +15698,61 @@ static uint32_t bw_e5(uint32_t m, uint32_t e)
     return v > 255u ? 255u : v;
 }
 
+/* The address in a texture or image handle's descriptor, as the game's pool
+   holds it now (tiled textures: bits 9 to 47 in words 1 and 2); 0 not known. */
+static uint64_t bw_tic(const NvnReplayState *rs, uint64_t handle)
+{
+    const uint32_t id = (uint32_t)handle & 0xFFFFFu;
+    const uint8_t *p = handle && rs->tex_pool[0] && id < rs->tex_pool[1]
+                           ? o2n_nvn_gpu_to_cpu_any(rs->tex_pool[0] + id * 32u, 32)
+                           : NULL;
+    uint32_t w[3] = {0, 0, 0};
+    if (p) {
+        memcpy(w, p, sizeof(w));
+    }
+    return (uint64_t)(w[2] & 0xFFFFu) << 32 | (w[1] & ~511u);
+}
+
+static BwSlot *bw_slot(const NvnQueueHost *q);
+
+/* Right before the dispatch of compute shader key on q, its bindings sent. */
+static void bw_resolve(const NvnQueueHost *q, uint64_t key)
+{
+    if (key != BW_CS_RESOLVE || !g_bw_on || !g_push_cs_slot) {
+        return;
+    }
+    BwSlot *s = bw_slot(q);
+    if (!s) {
+        return;
+    }
+    uint32_t ns = 0;
+    for (; ns < NVN_STAGES && k_dk_stage[ns] != DkStage_Compute; ns++) {
+    }
+    s->resolves++;
+    s->push_at = (uint32_t)(g_push_cs_slot - dkMemBlockGetGpuAddr(g_c0_ring)) + BW_RESOLVE_AT;
+    memcpy(s->push, g_push_cs_bytes + BW_RESOLVE_AT, sizeof(s->push));
+    s->out_h = ns < NVN_STAGES ? q->rs.img[ns][2] : 0;
+    s->out_a = bw_tic(&q->rs, s->out_h);
+}
+
+/* Whether the CPU has written over bank 24's words of frame s since: the GPU,
+   which is past them now, then may have read the new ones. */
+static bool bw_resolve_over(const BwSlot *s, uint32_t now[BW_RESOLVE_WORDS])
+{
+    if (!s->resolves || !g_c0_ring) {
+        return false;
+    }
+    const volatile uint32_t *p =
+        (const volatile uint32_t *)((const volatile uint8_t *)dkMemBlockGetCpuAddr(g_c0_ring) +
+                                    s->push_at);
+    bool over = false;
+    for (uint32_t i = 0; i < BW_RESOLVE_WORDS; i++) {
+        now[i] = p[i];
+        over |= now[i] != s->push[i];
+    }
+    return over;
+}
+
 static void bw_judge(const BwSlot *s)
 {
     const volatile uint64_t *row0 =
@@ -15674,10 +15820,40 @@ static void bw_judge(const BwSlot *s)
     g_bw.ran += ran;
     g_bw.known += known;
     g_bw.twice += twice;
-    if (!change || g_bw.lines >= BW_LOG) {
+    uint32_t now[BW_RESOLVE_WORDS] = {0};
+    const bool over = bw_resolve_over(s, now), apart = s->resolves && s->out_a != s->in_a;
+    g_bw.resolves += s->resolves;
+    g_bw.over += over;
+    g_bw.apart += apart;
+    /* A blink: the picture turned dark or lit from the upscaler's input on,
+       and what it is made from is lit. One that has passed takes one short
+       line. The tone map's target alone is no event: in a dark room it goes
+       back and forth over the limit (35 of EVT166's 128 lines). */
+    const uint32_t k_after = ~((1u << BW_INPUT) - 1u);
+    const uint32_t k_before = (1u << BW_COLOUR | 1u << BW_SCENE | 1u << BW_TONE) & s->panes;
+    bool lit_before = false, dark_after = false;
+    for (uint32_t p = 0; p < BW_PANES; p++) {
+        lit_before |= (k_before & 1u << p) && !g_bw.dark[p];
+        dark_after |= (k_after & s->panes & 1u << p) && g_bw.dark[p];
+    }
+    const bool blink = (change & k_after) && lit_before;
+    if (over && !blink && g_bw.over_lines < 8u) {
+        g_bw.over_lines++;
+        O2N_INFO("NVN black watch: present %lu: lit, but SMAA's constants (bank 24, ring +0x%x) "
+                 "were written over before the frame was read back (%u of at most 8 such lines)",
+                 (unsigned long)s->present, s->push_at, g_bw.over_lines);
+    }
+    if (!(change & ~(1u << BW_TONE)) ||
+        (blink ? g_bw.lines >= BW_LOG : g_bw.rest_lines >= BW_LOG_REST)) {
         return;
     }
-    g_bw.lines++;
+    (*(blink ? &g_bw.lines : &g_bw.rest_lines))++;
+    if (blink && !dark_after) {
+        O2N_INFO("NVN black watch: present %lu: lit again (upscaler's input %u.%u, screen %u.%u)",
+                 (unsigned long)s->present, g_bw.mean[BW_INPUT] / 10u, g_bw.mean[BW_INPUT] % 10u,
+                 g_bw.mean[BW_SCREEN] / 10u, g_bw.mean[BW_SCREEN] % 10u);
+        return;
+    }
     char t[640];
     size_t n = 0;
     t[0] = 0;
@@ -15697,6 +15873,15 @@ static void bw_judge(const BwSlot *s)
              s->nn, s->refused, s->skipped, s->nmark + s->marks_lost, ran, known, twice, s->late,
              g_bw.dst, s->late_sc.x, s->late_sc.y, s->late_sc.width, s->late_sc.height,
              s->late_rgba[0], s->late_rgba[1], s->late_rgba[2], s->late_rgba[3]);
+    O2N_INFO_LONG("NVN black watch:   SMAA's last pass: %u dispatches; its constants (ring +0x%x) "
+                  "%s: limits %d %d, offset %d %d%s%d %d / %d %d; image 0x%lx at 0x%lx, the "
+                  "resize's texture 0x%lx at 0x%lx%s",
+                  s->resolves, s->push_at,
+                  over ? "WRITTEN OVER since the GPU may have read them" : "still as sent",
+                  (int)s->push[2], (int)s->push[3], (int)s->push[4], (int)s->push[5],
+                  over ? "; there now " : "; read back ", (int)now[2], (int)now[3], (int)now[4],
+                  (int)now[5], (unsigned long)s->out_h, (unsigned long)s->out_a,
+                  (unsigned long)s->in_h, (unsigned long)s->in_a, apart ? ": NOT THE SAME" : "");
     const volatile uint64_t *c =
         (const volatile uint64_t *)((const volatile uint8_t *)g_bw.mark_cpu + BW_CTR_AT +
                                     (uint32_t)(s - g_bw.slot) * BW_CTR_SLOT);
@@ -15770,6 +15955,9 @@ static BwSlot *bw_slot(const NvnQueueHost *q)
     s->state = 1;
     s->panes = s->nmark = s->marks_lost = s->late = s->npass = 0;
     s->pass_open = s->raw = false;
+    s->resolves = s->push_at = 0;
+    memset(s->push, 0, sizeof(s->push));
+    s->out_h = s->out_a = s->in_h = s->in_a = 0;
     s->ring_at = g_c0_ring_total;
     memset(&s->late_sc, 0, sizeof(s->late_sc));
     memset(s->late_rgba, 0, sizeof(s->late_rgba));
@@ -16164,27 +16352,34 @@ static void bw_window_log(uint64_t frames)
         O2N_INFO_LONG("frame pacing: black watch: %lu frames read (%lu lost); dark:%s; "
                  "conditional clears %lu, %lu ran, %lu known false, %lu of those ran; at most "
                  "%lu KiB of the compute ring written from a frame's start until the GPU was "
-                 "seen past it",
+                 "seen past it; SMAA's last pass %lu times, its constants written over too early "
+                 "%lu, its image and the resize's texture apart %lu",
                  (unsigned long)g_bw.frames, (unsigned long)g_bw.lost, t,
                  (unsigned long)g_bw.clears, (unsigned long)g_bw.ran, (unsigned long)g_bw.known,
-                 (unsigned long)g_bw.twice, (unsigned long)(g_bw.ring_most / 1024u));
+                 (unsigned long)g_bw.twice, (unsigned long)(g_bw.ring_most / 1024u),
+                 (unsigned long)g_bw.resolves, (unsigned long)g_bw.over,
+                 (unsigned long)g_bw.apart);
     }
     g_bw.ring_most = 0;
     if (g_bw_on || g_clear_known) {
         O2N_INFO_LONG("frame pacing: conditional clears known to be false left out: %lu.%lu a frame "
                  "(gpu_clear_known %s); the compute constant ring wrote %lu KiB a frame of its "
-                 "%u, %lu times round (no slot is checked against the GPU)",
+                 "%u, %lu times round; blocks written anew for their age %lu, bindings sent again "
+                 "%lu, the oldest block bound %lu KiB behind",
                  (unsigned long)(g_bw.left * 10 / frames / 10),
                  (unsigned long)(g_bw.left * 10 / frames % 10),
                  g_clear_known == O2N_CLEAR_KNOWN_ON      ? "on"
                  : g_clear_known == O2N_CLEAR_KNOWN_PROBE ? "probe"
                                                           : "off",
                  (unsigned long)(g_c0_ring_bytes / frames / 1024u), C0_RING_SIZE / 1024u,
-                 (unsigned long)g_c0_ring_rounds);
+                 (unsigned long)g_c0_ring_rounds, (unsigned long)g_cs_aged,
+                 (unsigned long)g_cs_rebinds, (unsigned long)(g_cs_oldest / 1024u));
     }
     g_bw.frames = g_bw.lost = g_bw.clears = g_bw.ran = g_bw.known = g_bw.twice = g_bw.left = 0;
     memset(g_bw.ndark, 0, sizeof(g_bw.ndark));
+    g_bw.resolves = g_bw.over = g_bw.apart = 0;
     g_c0_ring_bytes = g_c0_ring_rounds = 0;
+    g_cs_aged = g_cs_rebinds = g_cs_oldest = 0;
 }
 
 static bool nn_upscale_key(uint64_t key)
@@ -16347,6 +16542,11 @@ static bool nn_up(NvnQueueHost *q, NvnReplayState *rs, const NvnShader *cs)
         dkCmdBufBindShaders(cb, DkStageFlag_Compute, &c, 1);
     }
     rs->dirty |= NVN_DIRTY_COMPUTE;
+    BwSlot *bs = bw_slot(q);
+    if (bs) {
+        bs->in_h = th;
+        bs->in_a = bw_tic(rs, th);
+    }
     if (!bw_resized(q, de->slot, bw_input(rs, ns, se))) {
         compute_open(q, cs->key);
     }
@@ -19368,12 +19568,13 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
             }
             break;
         }
-        if ((rs->dirty & NVN_DIRTY_COMPUTE) || (cs && shader_raw(cs))) {
+        if (cs_binds_due(q, cs)) {
             if (!flush_bindings(q, true)) {
                 q->skipped_draws++;
                 break;
             }
         }
+        bw_resolve(q, cs ? cs->key : 0);
         compute_order_cs(q, cs ? cs->key : 0);
         fp_dispatch(q, cs ? cs->key : 0, r->words);
         bool oq = oq_start(q, cs ? cs->key : 0);
@@ -19729,7 +19930,7 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         if (c0_cs_groups(cs, NULL)) {
             rs->dirty |= NVN_DIRTY_COMPUTE;
         }
-        if ((rs->dirty & NVN_DIRTY_COMPUTE) || (cs && shader_raw(cs))) {
+        if (cs_binds_due(q, cs)) {
             if (!flush_bindings(q, true)) {
                 q->skipped_draws++;
                 break;

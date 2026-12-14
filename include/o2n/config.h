@@ -697,15 +697,22 @@ typedef struct {
     uint32_t pool_parts_bad_line;
     /* memory_pack = on | off | own: whether lazy memory keeps cold 64 KiB chunks
        LZ4-packed when the process runs short (src/runtime/pack.c). 1: off.
-       One title read stale data from its lazy heap at the same scene in
-       three runs while packing was active. An invalid line sets
+       One title crashed in the same code in three runs while packing was
+       active; packing was not the cause (EVT62 to EVT65: the per-core data
+       of threads folded onto two cores). An invalid line sets
        memory_pack_bad_line; the boot refuses. */
     uint32_t memory_pack_off;
     /* memory_pack = own: only the memory the game maps itself is packed,
-       never the lazy heap (which of the two spaces the stale data comes
-       from). 1: own only. */
+       never the lazy heap. 1: own only. */
     uint32_t memory_pack_own;
     uint32_t memory_pack_bad_line;
+    /* memory_pack_steady = <MiB>, 0..1024 (0, EVT167): below this much free,
+       packing goes on between the reclaim passes while it finds cold chunks,
+       instead of one stage every 2 s, so a scene that loads finds more free
+       memory (src/runtime/reclaim.c pack_steady). An invalid line sets
+       memory_pack_steady_bad_line; the boot refuses. */
+    uint32_t memory_pack_steady_mib;
+    uint32_t memory_pack_steady_bad_line;
     /* gpu_max_anisotropy = [@<option>] 1 | 2 | 4 | 8 | 16: the most
        anisotropic filtering a sampler gets; 0 (no line): what the game asks
        for. A line with an option (declared above) holds only while that

@@ -20,7 +20,7 @@ Other games are untested.
 This fork works toward Zelda: Ocarina of Time (title `01003b3f305ea000`,
 version 131072). The profile is [games/oot-test](games/oot-test/profile.ini).
 Each test build on the console is an "EVT" with its own version, and the
-commits are named after it. The latest is EVT166, version `0.1.116-evt166`.
+commits are named after it. The latest is EVT167, version `0.1.117-evt167`.
 [Stage prints](#stage-prints) has a console screenshot of each test run.
 
 ### Where it stands (2026-12-11)
@@ -377,6 +377,10 @@ commits are named after it. The latest is EVT166, version `0.1.116-evt166`.
     game is told. With `handheld` the game keeps its handheld settings
     when docked too. The runtime's own picture and the clocks still follow
     the console.
+  - `memory_pack_steady = <MiB>` (EVT167): below that much free memory,
+    packing goes on between the reclaim passes for as long as it finds
+    cold chunks, with at most one pause of some 2.5 ms in a frame. Without
+    it, one stage runs every 2 s and packs 8 to 9 MiB.
 - EVT136: the program and texture tables grow in the GPU arena. In EVT135
   the runtime heap (80 MiB) was full in gameplay, a new program block
   failed, and the game crashed. The frame pacing summary now shows what
@@ -997,6 +1001,68 @@ commits are named after it. The latest is EVT166, version `0.1.116-evt166`.
     (one for each scale and preset). They have the same interface: one
     texture in, one image out.
   - `game_mode = handheld`, described above.
+- EVT166's result, on battery and handheld: the picture is right, the
+  hall takes 51 to 57 ms a frame (68 to 70 in EVT164) and most rooms 40
+  to 50. The player went through many of the temple's doors with no
+  fault. Two things were left:
+  - The warp with the ocarina ran out of memory, and the game closed. The
+    scene it goes to loads while the old one still stands, and needs some
+    250 to 300 MiB more; 158 were free, after minutes of standing still.
+    In an earlier run, with 187 MiB free, a scene change got down to 4.
+  - The watch caught the black blink: 48 dark frames in 6256, always one
+    at a time, lit up to the tone map and dark from the resize's input on.
+    Between the two is the game's anti-aliasing (SMAA). Its last pass
+    stores only the pixels inside limits that it reads from its push
+    constants. They are the same every frame, so the runtime wrote them
+    once for each round of its 2 MiB ring of constants. When the ring came
+    round, new blocks went over them while the GPU still had to read them.
+
+  EVT167, for the blink (no switch):
+  - A block of constants is written again, and a queue's bindings are sent
+    again, once the ring has moved 128 KiB past them. The logs show the
+    CPU at most 1290 KiB ahead of the GPU. `tests/compute_ring.c` runs the
+    ring with a GPU that is behind: the old code goes wrong from 40 KiB on,
+    at 60 as often as the console did; the new code never, up to 1700.
+  - The watch says whether SMAA's constants were still as sent.
+
+  EVT167, for speed (the shader pack only):
+  - The mesh shaders write their vertices and indices straight into the
+    buffers (`o2n_meshbuild.py --direct-out`). They used to fill a copy in
+    shared memory, with a loop of atomics for every index, and copy it out
+    at the end: about half of a workgroup's time, by a model of its
+    latency that agrees with the one shader the console timed. Shared
+    memory goes from some 5.6 KiB to 0.5 a workgroup, so more of them run
+    at once. Mesh shaders took 12 ms of a hall frame in EVT166.
+  - The 64-bit shifts in these shaders no longer branch.
+  - The last 4 mesh shaders are in the pack. They have per-primitive
+    outputs, which the tools refused. WhiteCoreWebUI pointed them out.
+
+  EVT167, for memory:
+  - `memory_pack = on`: cold chunks of the lazy heap are packed too. They
+    had been left out since EVT62 because of crashes that EVT64 found to
+    come from the per-core data of threads folded onto two cores. The menu
+    freezes that had also spoken against it are the next point.
+  - A fault inside one of the SDK's preemption-free sections is served.
+    The kernel pins a thread at every fault taken there, and a pinned
+    thread may not map memory. The exception entry let it go and tried
+    again, which pinned it again, for good: the log of an early run counts
+    860694 rounds in ten seconds. The memory now comes in outside the
+    exception. WhiteCoreWebUI found this and the way out of it.
+  - No pause waits for good for a thread in such a section: the kernel
+    lets the caller go only once the section ends, and the section may be
+    waiting for a paused thread. A pass waits 0.5 ms and then leaves its
+    pause out; a chunk that comes back lets the thread run on after 20 ms.
+  - A chunk is read-only while its bytes are checked before it is packed,
+    and a chunk that comes back holds the graphics service's thread for
+    that moment too, not only the game's threads. A write by that thread
+    could get lost in either place: a test on an emulated kernel
+    (`tests/section_fault_aarch64.c`) showed it within a hundred packs.
+  - A pass leaves alone the buffers of an IPC request that the runtime
+    answers itself, also while it sends requests of its own from the same
+    thread (by robbcocco).
+  - `memory_pack_steady = 768`, described above.
+  - The log says what each burst of memory needed and what packing had won
+    before it ("memory burst").
 
 ### Stage prints
 
@@ -1036,6 +1102,7 @@ while the scene loaded. EVT152's test took no screenshot.
 | EVT164 | <img src="docs/zelda-evt/evt164.jpg" width="320" alt="EVT164"> | On battery: the hall is whole, with no blocks, streaks or ghosting. Edges are jagged, and the whole screen blinks black now and then (not in a still). 68 to 70 ms a frame. |
 | EVT164 | <img src="docs/zelda-evt/evt164-menu.jpg" width="320" alt="EVT164, Equipment page"> | The Equipment page is right: highlights with their shapes, and Link whole. |
 | EVT165 | <img src="docs/zelda-evt/evt165.jpg" width="320" alt="EVT165"> | Docked: the hall is whole with clean edges, from 427x240, because the game's whole neural upscaler ran. No blink seen. 90 to 100 ms a frame. |
+| EVT166 | <img src="docs/zelda-evt/evt166.jpg" width="320" alt="EVT166"> | On battery, handheld: the temple is whole and clean. The screen still blinks black now and then (not in a still). 40 to 57 ms a frame. The warp with the ocarina ran out of memory. |
 
 ### What it took
 
@@ -1084,7 +1151,8 @@ GPU work:
 
 - `render = 960x540` (`dynamic_floor = 768x432`) and `texture_size = 256`
 - `memory = lazy` and `gpu_pool_parts = 64`
-- `memory_pack = own`: packing the lazy heap gave the game stale data
+- `memory_pack = on` and `memory_pack_steady = 768`, since EVT167. Up to
+  EVT166 the lazy heap was not packed (`memory_pack = own`)
 - `diagnostics = off`: with it on, the game stops at boot
 
 The RomFS image, the shader fix pack and the overlay pack are still made by
@@ -1194,8 +1262,15 @@ Nintendo. Game names belong to their owners.
   ([16b96f3](https://github.com/ad3333m/Ounce2NX/commit/16b96f3158c602ce0ab0befd54eb53b219cd1fc3))
 - [WhiteCoreWebUI](https://github.com/WhiteCoreWebUI): Zelda tests on
   another Switch 1 and findings used here: the check of depth-only mesh
-  shaders, and packing at a higher priority when memory is short
-  ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1))
+  shaders, the mesh shaders missing from the pack, and packing at a higher
+  priority when memory is short
+  ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1)); and
+  memory brought in for a thread that faults inside a preemption-free
+  section, outside the exception
+  ([2e96055](https://github.com/WhiteCoreWebUI/Ounce2NX/commit/2e96055))
+- [robbcocco](https://github.com/robbcocco): the IPC buffers a request in
+  flight keeps from memory passes
+  ([49a13ff](https://github.com/robbcocco/Ounce2NX/commit/49a13ff26f120f213f4c6f9da4fd712e0ca11413))
 - [devkitPro](https://devkitpro.org/), [libnx](https://github.com/switchbrew/libnx),
   deko3d and uam: toolchain, system library and graphics
 - [nxnative](https://github.com/seedds/nxnative): the video decoder
