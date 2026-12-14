@@ -1709,4 +1709,39 @@ For the log: `gpu_queue_times = on` (who has the GPU in a timed frame),
 `gpu_draw_timing = on` (one frame in 150 timed draw by draw) and
 `gpu_light_cap = count` (how many lights a pixel loops over).
 
+**Result.** It crashed while a save was loading, so there is no gameplay
+and nothing above was measured.
+- Free memory fell below 256 MiB for the first time, the RAM copies of 8 MiB
+  went as planned, and the first chunk that had to come back from the card
+  ended the process.
+- The thread leaves the exception to read the card, through the way out made
+  in EVT167 for threads that the kernel has pinned. That way calls
+  `SynchronizePreemptionState`. The kernel allows it only to a pinned thread,
+  and this one was not. For any other thread it is an unknown system call.
+- The emulated kernel of the tests let every thread call it, so they passed.
+
+### EVT169 (12-14)
+
+**Change.** EVT168 again, with that way out mended. The kernel's source was
+read for every step of it, and the emulated kernel made as strict: EVT168's
+code now fails 10 of its 13 modes.
+- The call is made only by a thread that is pinned. The game's own calls of
+  it go through the same check.
+- No thread waits inside the exception for another one that brings memory in.
+  With a third thread pinned on that one's core, all three stopped for good.
+- A thread whose preemption count is set but that the kernel did not pin
+  (another one is pinned on its core) may make no system call at all, not
+  even leave the exception. Its count is now 0 while it is being served.
+- A thread that is outside runs above the game's threads, as others may spin
+  on the lock it holds.
+- The status lines took three locks that a thread waiting for memory can
+  hold. Only the thread that writes those lines gives memory back, so it
+  would have waited the full 30 s in vain. They read without the locks now.
+- A crash inside one of the SDK's preemption-free sections leaves a report.
+- A self-test at boot sends real chunks to the card and back through that
+  way, on the console's own kernel, before the game starts, and checks every
+  register and byte. If it finds a fault, the card and the long wait are off
+  for that run. If a start dies in it, the next one leaves both off. EVT168's
+  code dies in it.
+
 **Result.** Not tested on the console yet.

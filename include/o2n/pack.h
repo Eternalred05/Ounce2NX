@@ -60,9 +60,15 @@ uint32_t o2n_pack_own_fault(uint64_t chunk);
 /* o2n_unpin_tramp (commit_asm.s): brings in the memory at far that a thread
    touched inside a preemption-free section of the SDK, whose exceptions the
    entry cannot serve (the thread is pinned in them), or that found no memory
-   or lies packed on the SD card (o2n/commit.h oom_aside). Outside the
-   exception, on the stack of the thread's slot. */
-void o2n_pack_section_fault(uint64_t far, uint32_t slot);
+   or lies packed on the SD card, or that would wait for another thread's
+   restore (o2n/commit.h oom_aside). Outside the exception, on the stack of the
+   thread's slot, with the preemption disable count at 0; count is what it was,
+   and is put back at the end. */
+void o2n_pack_section_fault(uint64_t far, uint32_t slot, uint32_t count);
+/* The gate, after the game's SynchronizePreemptionState: the calling thread has
+   left its section, and gets the priority back that o2n_pack_section_fault
+   raised. */
+void o2n_pack_section_over(void);
 /* Restores every packed chunk [addr, addr + size) touches. 0, or the first
    failure's result. Any thread. */
 uint32_t o2n_pack_restore_range(uint64_t addr, uint64_t size);
@@ -110,6 +116,32 @@ bool o2n_pack_seen(uint64_t chunk);
 bool o2n_pack_card_on(void);
 uint64_t o2n_pack_card_write(bool urgent);
 uint64_t o2n_pack_card_drop(uint64_t want);
+
+/* The boot self-test (src/runtime/packtest.c), launcher thread, before the game
+   runs and with the lazy heap empty: chunks packed, written to the card and
+   dropped from memory, touched with every register checked, in and out of a
+   preemption-free section; and a wait for memory outside the exception.
+   Everything is given back. If it finds something wrong, memory_pack_card and
+   memory_oom_wait are off for the run. Nothing with both switches off. build: the
+   runtime's build ID. */
+void o2n_pack_selftest(const char *build);
+/* True if the last start of this build died in that test (it leaves a file until
+   it is through): boot.c then turns both switches off. */
+bool o2n_pack_selftest_died(const char *build);
+/* What the test needs of pack.c. begin: a chunk may be packed at its second
+   read, pages go to the card at once, store pages that run empty are unmapped,
+   and a chunk the card does not give back right comes back wrong after a few
+   tries. end: all of that as it was, the n chunks at chunk and every count as
+   if nothing had been; false if the store still holds memory. */
+typedef struct {
+    uint64_t wrote, reads, read_max_us, aside, unpinned;
+    uint32_t bad_reads, write_rc, read_rc, no_alias;
+} O2nPackTest;
+void o2n_pack_test_begin(void);
+bool o2n_pack_test_on_card(uint64_t chunk);
+bool o2n_pack_test_end(uint64_t chunk, uint32_t n, O2nPackTest *t);
+/* No card and no wait outside the exception from here on (nothing is packed). */
+void o2n_pack_aside_off(void);
 
 /* Maps the store's empty pages again up to their count (o2n/packstore.h), at
    a stage's start and in each pause once it has unmapped its chunks: nobody

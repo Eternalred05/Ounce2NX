@@ -22,7 +22,7 @@ Other games are untested.
 ## Zelda: Ocarina of Time (this fork)
 
 This fork works toward the Switch 2's Zelda: Ocarina of Time. The latest
-tested build is EVT167 (2026-12-13), and EVT168 is out for testing.
+tested build is EVT167 (2026-12-13), and EVT169 is out for testing.
 
 <img src="docs/zelda-evt/evt167.jpg" width="480" alt="EVT167: the Spirit Temple on a Switch 1, on battery">
 

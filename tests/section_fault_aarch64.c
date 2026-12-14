@@ -5,16 +5,32 @@
  * "brk" with the same number and its TLS register into a thread variable.
  *
  * What the kernel does here, after mesosphere:
- *  - a fault with the preemption disable count (TLS + 0x100) set pins the
- *    thread (TLS + 0x102), and a pinned thread that calls anything but
- *    GetInfo, SynchronizePreemptionState or ReturnFromException dies;
+ *  - a fault or an interrupt with the preemption disable count (TLS + 0x100)
+ *    set pins the thread (TLS + 0x102), unless another one is pinned on its
+ *    core (kern_exception_handlers.cpp HandleException). A pinned thread may
+ *    call SynchronizePreemptionState, and inside a user exception GetInfo and
+ *    ReturnFromException; one that is not pinned anything but
+ *    SynchronizePreemptionState, ReturnFromException only inside an exception,
+ *    and nothing at all with the count set (kern_k_thread.cpp
+ *    Set*SvcPermissions, kern_svc_handlers_asm.s). Anything else ends the
+ *    process;
+ *  - threads that share a core (KThread core): while one is pinned there, waiting
+ *    or not, no other one runs but the one in the user exception
+ *    (kern_k_scheduler.cpp UpdateHighestPriorityThreadsImpl);
  *  - one thread at a time is in a user exception; it resumes with x0..x8, lr,
- *    sp, pc and pstate from the frame;
- *  - an SVC clears x8..x17, and outside an exception the SIMD registers a
- *    function call may lose;
+ *    sp, pc and pstate from the frame, and the others as they were at the
+ *    ReturnFromException;
+ *  - an SVC clears x8..x17 and leaves x1..x7 with anything, and outside an
+ *    exception the SIMD registers a function call may lose;
  *  - SetThreadActivity(Paused) waits for a pinned thread to let go, and a
  *    thread that lets go with a pause asked for stops there (a pause that
- *    waits for too long fails the test).
+ *    waits for too long fails the test);
+ *  - the memory SVCs check the whole range as the page table does, and the
+ *    whole pages of a request's receive buffer are out of reach until its reply.
+ *
+ * What it does not do: priorities decide nothing (they are only kept, and looked
+ * at by the tests), threads that share a core still run at the same time unless
+ * one of them is pinned, and the exception goes to any of its waiters.
  *
  * Modes: "unit" (each kind of fault inside a section), "loop" (how often one
  * such fault pins the thread in a second: the freeze up to EVT166), "held" (a
@@ -28,7 +44,11 @@
  * "reader" (while a thread reads the card, another's touch of a packed chunk keeps no fault out),
  * "batch" (pack pauses while threads read the card: none is lost), "crowd <seconds>" (more threads
  * than memory: a limit as the kernel has it, all of them waiting for memory at times, the supervisor
- * packing and dropping meanwhile; every word they wrote is checked).
+ * packing and dropping meanwhile; every word they wrote is checked), "cores" (threads that share a
+ * core with one that is pinned: none stops for good, none calls what it may not).
+ * "self <how> <build ID>": src/runtime/packtest.c, the same path as the console's boot runs it,
+ * with a card or registers that go wrong as <how> says, and its mark in sdmc:/switch/ounce2nx
+ * under the current directory.
  * "locks" and "stress" take "card" as a further word: then the store's pages go to a card and out
  * of memory meanwhile, reads and writes of it fail at times, and so do maps. */
 #define _GNU_SOURCE
@@ -52,10 +72,12 @@
 #include <unistd.h>
 
 #include "o2n/commit.h"
+#include "o2n/boot.h"
 #include "o2n/commit_boot.h"
 #include "o2n/gate.h"
 #include "o2n/gfx.h"
 #include "o2n/giveback.h"
+#include "o2n/log.h"
 #include "o2n/pack.h"
 #include "o2n/reclaim.h"
 #ifndef O2N_TEST_NO_CARD
@@ -93,17 +115,28 @@ static void die(const char *fmt, ...)
 /* ---- threads */
 
 enum { RUN, WAITING, PAUSED, GONE };
+#define CORES 3
+#define OWN_PRIO 44 /* what the game gave every thread here */
 typedef struct {
     pid_t tid;
     uint8_t *tls;
-    _Atomic int state, pause_req, in_kernel, stopped;
-    bool game; /* in o2n_gate_threads */
+    _Atomic int state, pause_req, in_kernel, stopped, pinned, prio;
+    int core;             /* 1 to CORES, or 0: it shares its core with nobody */
+    _Atomic int migrated; /* the scheduler has just put it on that core, whoever is pinned there */
+    bool game;            /* in o2n_gate_threads */
 } KThread;
 static KThread g_t[MAXT];
 static _Atomic uint32_t g_nt;
 static __thread KThread *me;
+static KThread g_nobody; /* the main thread, the supervisor in most tests */
 static _Atomic(KThread *) g_exc_owner; /* the thread in a user exception */
+static _Atomic(KThread *) g_pin_on[CORES + 1]; /* KProcess::m_pinned_threads */
 static uint32_t g_service; /* handle: index + 1 */
+
+static KThread *self_of(void)
+{
+    return me ? me : &g_nobody;
+}
 
 static volatile uint16_t *tls16(uint8_t *tls)
 {
@@ -114,6 +147,54 @@ static void nap(long ns)
 {
     struct timespec ts = {0, ns};
     nanosleep(&ts, NULL);
+}
+
+/* KProcess::PinCurrentThread, at a fault or an interrupt with the count set. */
+static void k_pin(KThread *t)
+{
+    if (atomic_load(&t->pinned)) {
+        return;
+    }
+    KThread *none = NULL;
+    if (t->core && !atomic_compare_exchange_strong(&g_pin_on[t->core], &none, t)) {
+        return; /* another one is pinned on this core */
+    }
+    atomic_store(&t->pinned, 1);
+    tls16(t->tls)[1] = 1;
+    for (uint32_t i = 0; t->core && i < atomic_load(&g_nt); i++) { /* the others there stop */
+        if (&g_t[i] != t && g_t[i].core == t->core && atomic_load(&g_t[i].state) == RUN) {
+            syscall(SYS_tgkill, getpid(), g_t[i].tid, SIGUSR1);
+        }
+    }
+}
+
+static void k_unpin(KThread *t)
+{
+    tls16(t->tls)[1] = 0;
+    atomic_store(&t->pinned, 0);
+    if (t->core) {
+        atomic_store(&g_pin_on[t->core], NULL);
+    }
+}
+
+/* Waits while the scheduler would not run this thread: another one of its core is
+   pinned. */
+static void core_wait(void)
+{
+    if (!me || !me->core || atomic_load(&me->migrated)) {
+        return;
+    }
+    KThread *p;
+    bool waited = false;
+    while ((p = atomic_load(&g_pin_on[me->core])) != NULL && p != me &&
+           atomic_load(&g_exc_owner) != me) {
+        atomic_store(&me->state, WAITING);
+        waited = true;
+        nap(5000);
+    }
+    if (waited) {
+        atomic_store(&me->state, RUN);
+    }
 }
 
 static void park(void)
@@ -136,10 +217,14 @@ static void k_enter(void)
 
 static void k_leave(void)
 {
+    if (me && atomic_load(&me->in_kernel) == 1) {
+        core_wait();
+    }
     if (me && atomic_fetch_sub(&me->in_kernel, 1) == 1 && atomic_load(&me->pause_req)) {
         if (tls16(me->tls)[0] && !atomic_load(&me->stopped)) {
-            tls16(me->tls)[1] = 1; /* the interrupt that would pause it pins it */
-        } else {
+            k_pin(me); /* the interrupt that would pause it pins it */
+        }
+        if (!atomic_load(&me->pinned)) {
             park();
         }
     }
@@ -147,8 +232,31 @@ static void k_leave(void)
 
 static void may_call(uint32_t n)
 {
-    if (me && tls16(me->tls)[1] && n != 0x28 && n != 0x29 && n != 0x36) {
-        die("svc 0x%x on a pinned thread: the process dies", n);
+    k_enter(); /* it cannot have come this far on a core that is another's */
+    k_leave();
+    KThread *t = self_of();
+    const bool exc = atomic_load(&g_exc_owner) == t, pinned = atomic_load(&t->pinned);
+    const uint32_t count = tls16(t_tls)[0];
+    if (pinned != (tls16(t_tls)[1] != 0)) {
+        die("the interrupt flag is %u on a thread that is %spinned", tls16(t_tls)[1],
+            pinned ? "" : "not ");
+    }
+    if (pinned && n != 0x36 && !(exc && (n == 0x28 || n == 0x29))) {
+        die("svc 0x%x on a pinned thread %s an exception: the process dies", n,
+            exc ? "in" : "outside");
+    }
+    /* KThread::SetUnpinnedSvcPermissions takes it from every other thread:
+       EVT168 died at the first wait outside the exception (desc 0x301). */
+    if (!pinned && n == 0x36) {
+        die("SynchronizePreemptionState on a thread that is not pinned: the process dies");
+    }
+    if (n == 0x28 && !exc) {
+        die("ReturnFromException outside an exception: the process dies");
+    }
+    if (!pinned && count) {
+        die("svc 0x%x with the disable count at %u on a thread that is not pinned: the process "
+            "dies",
+            n, count);
     }
 }
 
@@ -158,8 +266,10 @@ static void on_usr1(int sig) /* the interrupt of a pause request, or a timer's *
     int e = errno;
     if (me && !atomic_load(&me->in_kernel)) {
         if (tls16(me->tls)[0]) {
-            tls16(me->tls)[1] = 1;
-        } else {
+            k_pin(me);
+        }
+        if (!atomic_load(&me->pinned)) {
+            core_wait();
             park();
         }
     }
@@ -169,11 +279,16 @@ static void on_usr1(int sig) /* the interrupt of a pause request, or a timer's *
 Result svcSetThreadActivity(Handle h, ThreadActivity a)
 {
     may_call(0x32);
+    if (!h || h > MAXT) {
+        return 0xe401; /* InvalidHandle */
+    }
     KThread *t = &g_t[h - 1];
+    if (t == me) {
+        return 0xf401; /* Busy */
+    }
     if (a == ThreadActivity_Runnable) {
         atomic_store(&t->stopped, 0);
-        atomic_store(&t->pause_req, 0);
-        return 0;
+        return atomic_exchange(&t->pause_req, 0) ? 0 : 0xfa01; /* InvalidState: not paused */
     }
     if (atomic_load(&t->state) == GONE || atomic_exchange(&t->pause_req, 1)) {
         return 0xfa01;
@@ -184,7 +299,7 @@ Result svcSetThreadActivity(Handle h, ThreadActivity a)
     /* A thread that waits in the kernel counts as paused (it stops when it
        leaves), but not a pinned one. */
     for (int i = 0; atomic_load(&t->state) == RUN ||
-                    (atomic_load(&t->state) == WAITING && tls16(t->tls)[1]);
+                    (atomic_load(&t->state) == WAITING && atomic_load(&t->pinned));
          i++) {
         if (i % 16 == 0) {
             syscall(SYS_tgkill, getpid(), t->tid, SIGUSR1);
@@ -193,7 +308,8 @@ Result svcSetThreadActivity(Handle h, ThreadActivity a)
         if (i > 1000000) {
             die("pausing thread %u never ends: %s (state %d, in the kernel %d, the exception is "
                 "thread %ld's)",
-                h - 1, tls16(t->tls)[1] ? "it stays pinned" : "it runs", atomic_load(&t->state),
+                h - 1, atomic_load(&t->pinned) ? "it stays pinned" : "it runs",
+                atomic_load(&t->state),
                 atomic_load(&t->in_kernel),
                 atomic_load(&g_exc_owner) ? (long)(atomic_load(&g_exc_owner) - g_t) : -1L);
         }
@@ -201,10 +317,8 @@ Result svcSetThreadActivity(Handle h, ThreadActivity a)
     atomic_store(&t->stopped, 1); /* it does not run: no interrupt pins it any more */
     if (me) {
         atomic_store(&me->state, RUN);
-        if (atomic_load(&me->pause_req)) {
-            k_enter();
-            k_leave();
-        }
+        k_enter();
+        k_leave();
     }
     return 0;
 }
@@ -249,6 +363,9 @@ static void pt_unlock(void)
 
 static uint32_t k_map(uint64_t a, uint64_t size)
 {
+    if ((a | size) & 0xfff || !size) {
+        die("map of 0x%lx+0x%lx", (unsigned long)a, (unsigned long)size);
+    }
     int left = atomic_load(&g_map_fails);
     while (left > 0 && !atomic_compare_exchange_weak(&g_map_fails, &left, left - 1)) {
     }
@@ -309,9 +426,11 @@ Result svcSetMemoryPermission(void *addr, u64 size, u32 perm)
     may_call(0x02);
     uint64_t a = (uint64_t)addr;
     pt_lock();
+    /* KPageTableBase::CheckMemoryState: one state and permission all over. */
+    const int64_t k0 = page_of(a);
     for (uint64_t p = a; p < a + size; p += 0x1000) {
         int64_t k = page_of(p);
-        if (k < 0 || (g_page[k] != P_RW && g_page[k] != P_R)) {
+        if (k < 0 || (g_page[k] != P_RW && g_page[k] != P_R) || g_page[k] != g_page[k0]) {
             pt_unlock();
             return 0xd401;
         }
@@ -331,9 +450,17 @@ Result svcMapMemory(void *dst, void *src, u64 size)
     may_call(0x04);
     pt_lock();
     int64_t k = page_of((uint64_t)src);
-    if (k < 0 || g_page[k] != P_RW || g_alias) {
+    bool ok = k >= 0 && !g_alias;
+    for (uint64_t i = 0; ok && i < size >> 12; i++) { /* the source all read-write */
+        ok = page_of((uint64_t)src + (i << 12)) >= 0 && g_page[k + (int64_t)i] == P_RW;
+    }
+    if (!ok) {
         pt_unlock();
         return 0xd401;
+    }
+    if ((uint64_t)dst < STACKS || (uint64_t)dst + size > STACKS + STACKS_SIZE) {
+        pt_unlock();
+        return 0xdc01; /* InvalidMemoryRegion */
     }
     mprotect(src, size, PROT_NONE);
     if (mmap(dst, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, g_fd, k << 12) ==
@@ -348,11 +475,32 @@ Result svcMapMemory(void *dst, void *src, u64 size)
     return 0;
 }
 
+/* The next svcUnmapMemory of this thread takes until g_go is set: a restore stands
+   there with the pack lock, the other threads running. */
+static _Atomic(KThread *) g_slow;
+static _Atomic int g_go, g_ran;
+
 Result svcUnmapMemory(void *dst, void *src, u64 size)
 {
     may_call(0x05);
+    if (me && atomic_load(&g_slow) == me) {
+        k_enter();
+        atomic_store(&me->state, WAITING);
+        atomic_store(&g_slow, NULL);
+        while (!atomic_load(&g_go)) {
+            nap(50000);
+        }
+        atomic_store(&me->state, RUN);
+        k_leave();
+    }
     pt_lock();
     int64_t k = page_of((uint64_t)src);
+    for (uint64_t i = 0; i < size >> 12; i++) {
+        if (k < 0 || g_alias != (uint64_t)dst || g_page[k + (int64_t)i] != P_LOCKED) {
+            pt_unlock();
+            return 0xd401;
+        }
+    }
     munmap(dst, size);
     mprotect(src, size, PROT_READ | PROT_WRITE);
     for (uint64_t i = 0; i < size >> 12; i++) {
@@ -375,9 +523,12 @@ Result svcQueryMemory(MemoryInfo *mi, u32 *pi, u64 addr)
     }
     pt_lock();
     int64_t k = page_of(addr);
-    if (k < 0) {
+    if (k < 0) { /* outside the address space: no error, but not free either */
         pt_unlock();
-        return 0xd401;
+        mi->addr = addr & ~0xfffull;
+        mi->size = 0x1000;
+        mi->type = 0x10; /* Inaccessible */
+        return 0;
     }
     int64_t lo = k & ~15ll; /* one chunk at a time is enough here */
     uint8_t s = g_page[k];
@@ -408,6 +559,7 @@ Result svcGetInfo(u64 *out, u32 id0, Handle h, u64 id1)
 {
     (void)h;
     (void)id1;
+    may_call(0x29);
     if (id0 == InfoType_TotalMemorySize) {
         *out = atomic_load(&g_limit) ? (u64)atomic_load(&g_limit) << 12 : 1ull << 40;
         return 0;
@@ -419,6 +571,29 @@ Result svcGetInfo(u64 *out, u32 id0, Handle h, u64 id1)
         return 0;
     }
     *out = id0 == InfoType_StackRegionAddress ? STACKS : STACKS_SIZE;
+    return 0;
+}
+
+Result svcGetThreadPriority(s32 *out, Handle h)
+{
+    may_call(0x0C);
+    if (h != CUR_THREAD_HANDLE) {
+        die("GetThreadPriority of another thread");
+    }
+    *out = atomic_load(&self_of()->prio);
+    return 0;
+}
+
+Result svcSetThreadPriority(Handle h, u32 prio)
+{
+    may_call(0x0D);
+    if (h != CUR_THREAD_HANDLE) {
+        die("SetThreadPriority of another thread");
+    }
+    if (prio < 24 || prio > 59) { /* config/game.npdm.json */
+        return 0xe001;
+    }
+    atomic_store(&self_of()->prio, (int)prio);
     return 0;
 }
 
@@ -483,7 +658,7 @@ typedef struct {
 _Static_assert(offsetof(Frame, esr) == 0x6c && offsetof(Frame, far) == 0x70, "frame");
 static Frame g_frame __attribute__((aligned(16)));
 static uint8_t g_exc_stack[0x2000] __attribute__((aligned(16)));
-static KThread g_nobody; /* the owner when the main thread has no KThread */
+static _Atomic(KThread *) g_held_out; /* this thread does not get the exception yet */
 
 static struct fpsimd_context *fp_of(ucontext_t *u)
 {
@@ -504,19 +679,20 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 {
     ucontext_t *u = uc;
     mcontext_t *m = &u->uc_mcontext;
-    KThread *self = me ? me : &g_nobody;
+    KThread *self = self_of();
     if (atomic_load(&g_exc_owner) == self) {
         die("a fault in the exception entry at pc 0x%lx, address 0x%lx", (unsigned long)m->pc,
             (unsigned long)si->si_addr);
     }
     if (tls16(t_tls)[0]) {
-        tls16(t_tls)[1] = 1; /* pinned */
+        k_pin(self);
     }
     k_enter();
     atomic_store(&self->state, WAITING);
     for (;;) {
         KThread *none = NULL;
-        if (atomic_compare_exchange_strong(&g_exc_owner, &none, self)) {
+        if (atomic_load(&g_held_out) != self &&
+            atomic_compare_exchange_strong(&g_exc_owner, &none, self)) {
             break;
         }
         nap(5000);
@@ -543,7 +719,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
 
 static void clobber(ucontext_t *u, bool simd)
 {
-    for (int i = 8; i < 18; i++) {
+    for (int i = 1; i < 18; i++) { /* x1..x7: what the handler left */
         u->uc_mcontext.regs[i] = 0xdead0000u + (unsigned)i;
     }
     if (simd) {
@@ -556,6 +732,8 @@ static void clobber(ucontext_t *u, bool simd)
     }
 }
 
+static bool g_lose; /* a thread that has test_regs' values resumes with one wrong */
+
 static void on_trap(int sig, siginfo_t *si, void *uc)
 {
     (void)sig;
@@ -563,7 +741,7 @@ static void on_trap(int sig, siginfo_t *si, void *uc)
     ucontext_t *u = uc;
     mcontext_t *m = &u->uc_mcontext;
     const uint32_t insn = *(const uint32_t *)m->pc, n = (insn >> 5) & 0xffff;
-    KThread *self = me ? me : &g_nobody;
+    KThread *self = self_of();
     const bool exc = atomic_load(&g_exc_owner) == self;
     may_call(n);
     k_enter();
@@ -580,11 +758,14 @@ static void on_trap(int sig, siginfo_t *si, void *uc)
         m->sp = g_frame.sp;
         m->pc = g_frame.pc;
         m->pstate = g_frame.pstate;
+        if (g_lose && m->regs[21] == 0xa515 && m->regs[20] == 0xa514) {
+            m->regs[20] = 0xbad;
+        }
         atomic_store(&g_exc_owner, NULL);
         k_leave();
         return;
     case 0x36: /* SynchronizePreemptionState */
-        tls16(t_tls)[1] = 0;
+        k_unpin(self);
         atomic_store(&self->state, RUN);
         if (me && atomic_load(&me->pause_req)) {
             atomic_fetch_sub(&me->in_kernel, 1);
@@ -630,6 +811,11 @@ static void recover(void)
 void __real___libnx_exception_entry(uint64_t type, Frame *f)
 {
     (void)type;
+    /* The report's first SVC would end the process without it. */
+    if (atomic_load(&self_of()->pinned) || tls16(t_tls)[0]) {
+        die("the crash path with the count at %u on a thread that is %spinned", tls16(t_tls)[0],
+            atomic_load(&self_of()->pinned) ? "" : "not ");
+    }
     if (!t_can) {
         die("crash path: pc 0x%lx far 0x%lx esr 0x%x", (unsigned long)f->pc,
             (unsigned long)f->far, f->esr);
@@ -684,6 +870,14 @@ uint32_t o2n_gate_in_section(uint8_t at)
     uint32_t v = tls ? __atomic_load_n((uint32_t *)(tls + 0x100), __ATOMIC_ACQUIRE) : 0;
     return v & 0xffff ? v : 0;
 }
+int32_t o2n_gate_own_priority(uint64_t *tid)
+{
+    may_call(0x25); /* GetThreadId */
+    if (tid) {
+        *tid = me ? (uint64_t)(me - g_t) + 1 : 99;
+    }
+    return me ? OWN_PRIO : -1;
+}
 static uint32_t g_plock;
 void o2n_pause_lock(void)
 {
@@ -699,9 +893,19 @@ void o2n_pause_unlock(void)
 {
     __atomic_store_n(&g_plock, 0, __ATOMIC_RELEASE);
 }
+static const char *g_self_build; /* "self": the build's ID */
 void o2n_log(int level, const char *fmt, ...)
 {
     (void)level;
+    /* packtest.c's: the console cuts longer ones. */
+    if (g_self_build && !strncmp(fmt, "memory: ", 8)) {
+        va_list ap;
+        va_start(ap, fmt);
+        if (vsnprintf(NULL, 0, fmt, ap) + 2 >= O2N_LOG_LINE_MAX) { /* "I " before it */
+            die("a log line is too long: %.60s", fmt);
+        }
+        va_end(ap);
+    }
     if (getenv("O2N_TEST_LOG")) {
         va_list ap;
         va_start(ap, fmt);
@@ -779,18 +983,28 @@ uint32_t o2n_packcard_write(uint64_t off, const void *from, uint32_t size)
 uint32_t o2n_packcard_read(uint64_t off, void *to, uint32_t size, uint64_t *got)
 {
     may_call(0x21);
-    if (atomic_load(&g_exc_owner) == (me ? me : &g_nobody) && tls16(t_tls)[1]) {
-        die("card read on a pinned thread");
+#ifndef O2N_TEST_NO_OVER
+    if (me && atomic_load(&g_exc_owner) != me && atomic_load(&me->prio) >= OWN_PRIO) {
+        die("a card read outside the exception at the thread's own priority");
     }
+#endif
     if (off + size > g_card_size || off % 512 || size % 512 || !size) {
         die("card read 0x%lx+0x%x", (unsigned long)off, size);
     }
     memset(t_tls, 0xA5, 0x100);
+    /* KPageTableBase::SetupForIpcClient */
+    const uint64_t wlo = ((uint64_t)to + 0xfff) & ~0xfffull, whi = ((uint64_t)to + size) & ~0xfffull;
+    if (wlo < whi) {
+        mprotect((void *)wlo, whi - wlo, PROT_NONE);
+    }
     k_enter();
     if (me) {
         atomic_store(&me->state, WAITING);
     }
     nap(atomic_load(&g_read_ns));
+    if (wlo < whi) {
+        mprotect((void *)wlo, whi - wlo, PROT_READ | PROT_WRITE);
+    }
     if (me) {
         atomic_store(&me->state, RUN);
     }
@@ -851,11 +1065,20 @@ static void thread_in(KThread *t)
     static __thread uint8_t alt[65536] __attribute__((aligned(16)));
     stack_t ss = {.ss_sp = alt, .ss_size = sizeof(alt)};
     sigaltstack(&ss, NULL);
+    KThread *k = t ? t : &g_nobody;
+    k->tid = (pid_t)syscall(SYS_gettid);
+    k->tls = t_tls;
+    atomic_store(&k->prio, OWN_PRIO);
     if (t) {
-        t->tid = (pid_t)syscall(SYS_gettid);
-        t->tls = t_tls;
         me = t;
         atomic_store(&t->state, RUN);
+    }
+}
+
+static void prio_check(const char *who)
+{
+    if (atomic_load(&self_of()->prio) != OWN_PRIO) {
+        die("%s: the thread is left at priority %d", who, atomic_load(&self_of()->prio));
     }
 }
 
@@ -863,6 +1086,7 @@ static void thread_in(KThread *t)
    in between leaves it marked as running. */
 static void thread_out(void)
 {
+    prio_check("a thread's end");
     sigset_t all;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, NULL);
@@ -929,6 +1153,9 @@ static void svc36(void)
                    "x12", "x13", "x14", "x15", "x16", "x17", "v0", "v1", "v2", "v3", "v4", "v5",
                    "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24",
                    "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory");
+#ifndef O2N_TEST_NO_OVER
+    o2n_pack_section_over(); /* gate.c, after it */
+#endif
 }
 
 static void section_out(void)
@@ -984,6 +1211,34 @@ static void msg_check(const char *who)
             die("%s: the thread's message buffer changed at +0x%x", who, i);
         }
     }
+    prio_check(who);
+}
+
+/* Interrupts as a timer's, on any thread at any moment: one that stands in a
+   section is pinned by it. */
+static void *ticker(void *arg)
+{
+    (void)arg;
+    uint32_t i = 0;
+    for (;;) {
+        nap(150000);
+        const uint32_t nt = atomic_load(&g_nt);
+        KThread *t = &g_t[nt ? i++ % nt : 0];
+        if (nt && atomic_load(&t->state) == RUN && t->tid) {
+            syscall(SYS_tgkill, getpid(), t->tid, SIGUSR1);
+        }
+    }
+    return NULL;
+}
+
+/* Threads 0 to n - 1 on the three cores, with interrupts. */
+static void on_cores(uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        g_t[i].core = 1 + (int)(i % CORES);
+    }
+    pthread_t t;
+    pthread_create(&t, NULL, ticker, NULL);
 }
 
 /* Packs one chunk, as a stage does. */
@@ -1091,13 +1346,16 @@ static void unit(void)
     /* An address of nobody's, and a map that never works: the crash path,
        not a thread that goes round for good. */
     t_can = true;
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 3; k++) {
         uint32_t c0 = atomic_load(&g_crashes);
         if (!sigsetjmp(t_recover, 1)) {
-            if (k) {
+            if (k == 1) {
                 atomic_store(&g_map_fails, 1 << 30);
             }
             section_in();
+            if (k == 2) {
+                asm volatile(".inst 0" : : : "memory");
+            }
             *(volatile uint64_t *)(k ? LAZY + 50 * CH : 0x5000000000ull) = 1;
             die("no crash");
         }
@@ -1108,7 +1366,9 @@ static void unit(void)
             svc36();
         }
         printf("%s in a section: the crash path after %lu rounds in all\n",
-               k ? "a map that always fails" : "an address of nobody's",
+               k == 2 ? "an undefined instruction"
+               : k    ? "a map that always fails"
+                      : "an address of nobody's",
                (unsigned long)g_o2n_unpin_count);
     }
     t_can = false;
@@ -1424,8 +1684,6 @@ static void loop(void)
 /* ---- a count that stays set */
 
 #ifndef O2N_TEST_OLD
-static _Atomic int g_go, g_ran;
-
 static void *held_thread(void *arg)
 {
     (void)arg;
@@ -1443,8 +1701,8 @@ static void *held_thread(void *arg)
     while (atomic_load(&g_go) < 2) {
         sched_yield();
     }
-    tls16(t_tls)[1] = 1; /* now pinned in a section, running */
     section_in();
+    k_pin(me); /* now pinned in a section, running */
     while (atomic_load(&g_go) < 3) {
         sched_yield();
     }
@@ -1758,6 +2016,7 @@ static void stress(double secs, bool sections)
                        (void *)(uintptr_t)i);
     }
     g_service = WRITERS; /* the last writer's handle */
+    on_cores(n);
     nap(50000000);
     supervise(secs);
     atomic_store(&g_stop, true);
@@ -1865,6 +2124,7 @@ static void locks(double secs)
         atomic_store(&g_t[i].state, WAITING);
     }
     atomic_store(&g_nt, LOCKERS);
+    on_cores(LOCKERS);
     for (uint32_t k = 0; k < NLOCK; k++) { /* something to bring back around them */
         fill_pat(LAZY + (100 + k) * CH);
         atomic_store(lock_of(k), 0);
@@ -2194,6 +2454,7 @@ static void crowd(double secs)
         atomic_store(&g_t[i].state, GONE); /* until it runs */
     }
     atomic_store(&g_nt, CROWD);
+    on_cores(CROWD);
     pthread_t t[CROWD];
     for (uint32_t i = 0; i < CROWD; i++) {
         pthread_create(&t[i], NULL, crowd_thread, (void *)(uintptr_t)i);
@@ -2253,15 +2514,273 @@ static void crowd(double secs)
 }
 #endif
 
+/* ---- cores */
+
+#ifndef O2N_TEST_NO_CARD
+static _Atomic int g_done[3];
+
+/* Reads its chunk (arg: the thread's place, the chunk, whether in a section):
+   every register is as it was after the fault. */
+static void *core_thread(void *arg)
+{
+    const uint64_t *a = arg;
+    thread_in(&g_t[a[0]]);
+    msg_fill();
+    if (a[2]) {
+        section_in();
+    }
+    o2n_commit_test_regs(a[1]);
+    if (a[2]) {
+        CHECK(tls16(t_tls)[0] == 1);
+        section_out();
+    }
+    const char *bad = regs_of(a[1]);
+    if (bad) {
+        die("cores, thread %lu: %s", (unsigned long)a[0], bad);
+    }
+    msg_check("cores");
+    atomic_store(&g_done[a[0]], 1);
+    thread_out();
+    return NULL;
+}
+
+static void cores_start(uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        g_t[i].game = true;
+        atomic_store(&g_t[i].state, WAITING);
+        atomic_store(&g_t[i].migrated, 0);
+        atomic_store(&g_done[i], 0);
+    }
+    atomic_store(&g_nt, n);
+}
+
+static void cores_end(uint32_t n, pthread_t *t, const char *what)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        for (int k = 0; !atomic_load(&g_done[i]); k++) {
+            nap(1000000);
+            if (k > 5000) {
+                KThread *o = atomic_load(&g_exc_owner);
+                printf("cores FAILED: %s: thread %u has stopped for good (the exception is thread "
+                       "%ld's, pinned: %d %d %d)\n",
+                       what, i, o ? (long)(o - g_t) : -1L, atomic_load(&g_t[0].pinned),
+                       atomic_load(&g_t[1].pinned), atomic_load(&g_t[2].pinned));
+                exit(3);
+            }
+        }
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        pthread_join(t[i], NULL);
+    }
+    printf("cores: %s: all went on\n", what);
+}
+
+static void cores(void)
+{
+    static uint64_t a[3][3];
+    pthread_t t[3];
+    g_o2n_commit.oom_aside = 1;
+    g_o2n_commit.oom_tries = 4000;
+
+    /* Thread 0 brings a chunk back outside the exception and holds the pack lock;
+       thread 1, on another core, touches a packed chunk; thread 2 faults in a
+       section on thread 0's core, where it is pinned until it had the exception.
+       If thread 1 waited for the lock in the exception, none of them would go
+       on. */
+    a[0][0] = 0, a[0][1] = LAZY + 5 * CH, a[0][2] = 0;
+    a[1][0] = 1, a[1][1] = LAZY + 6 * CH, a[1][2] = 0;
+    a[2][0] = 2, a[2][1] = LAZY + 7 * CH, a[2][2] = 1;
+    g_t[0].core = 1, g_t[1].core = 2, g_t[2].core = 1;
+    fill_pat(a[0][1]);
+    fill_pat(a[1][1]);
+    to_card(a[0][1]);
+    CHECK(pack_one(a[1][1]));
+    cores_start(3);
+    atomic_store(&g_slow, &g_t[0]);
+    pthread_create(&t[0], NULL, core_thread, a[0]);
+    while (atomic_load(&g_slow)) {
+        nap(100000);
+    }
+    pthread_create(&t[1], NULL, core_thread, a[1]);
+    nap(20000000);
+    pthread_create(&t[2], NULL, core_thread, a[2]);
+    nap(20000000);
+    CHECK(!atomic_load(&g_done[0]) && !atomic_load(&g_done[1]));
+    atomic_store(&g_go, 1);
+    cores_end(3, t, "a fault in a section on the core of the pack lock's holder");
+
+    /* Thread 0 is pinned and waits for the exception; the scheduler has put
+       thread 1 on its core, which faults in a section of its own: the kernel does
+       not pin it, and refuses it every SVC until its count is 0. */
+    for (int k = 0; k < 3; k++) {
+        a[0][1] = LAZY + (10 + 2 * (uint64_t)k) * CH, a[0][2] = 1;
+        a[1][1] = k == 2 ? OWN + 9 * CH : LAZY + (11 + 2 * (uint64_t)k) * CH, a[1][2] = 1;
+        g_t[0].core = g_t[1].core = 1;
+        if (k) {
+            fill_pat(a[1][1]);
+            if (k == 1) {
+                CHECK(pack_one(a[1][1]));
+            } else {
+                to_card(a[1][1]);
+            }
+        }
+        cores_start(2);
+        atomic_store(&g_t[1].migrated, 1);
+        atomic_store(&g_held_out, &g_t[0]);
+        pthread_create(&t[0], NULL, core_thread, a[0]);
+        while (!atomic_load(&g_t[0].pinned)) {
+            nap(100000);
+        }
+        pthread_create(&t[1], NULL, core_thread, a[1]);
+        nap(50000000);
+        CHECK(!atomic_load(&g_done[0]) && !atomic_load(&g_done[1]));
+        atomic_store(&g_held_out, NULL);
+        cores_end(2, t, "a fault in a section on a core with another thread pinned");
+    }
+
+    /* No slot is free, and the thread is pinned: it tries again until one is. */
+    extern uint8_t g_o2n_unpin_slots[];
+    a[0][1] = LAZY + 20 * CH, a[0][2] = 1;
+    cores_start(1);
+    for (int i = 0; i < SLOTS; i++) {
+        *(volatile uint64_t *)(g_o2n_unpin_slots + 256 * i) = 1;
+    }
+    pthread_create(&t[0], NULL, core_thread, a[0]);
+    nap(50000000);
+    CHECK(!atomic_load(&g_done[0]));
+    *(volatile uint64_t *)(g_o2n_unpin_slots + 256 * 7) = 0;
+    cores_end(1, t, "a fault in a section with no slot free");
+    printf("cores passed\n");
+}
+#endif
+
+/* ---- the boot self-test of the same path (src/runtime/packtest.c) */
+
+#if !defined(O2N_TEST_NO_CARD) && !defined(O2N_TEST_NO_SELF)
+#define SELF_MARK O2N_SD_ROOT "/memory-pack.test"
+extern uint64_t g_o2n_test_short;
+
+static bool self_marked(void)
+{
+    char b[64] = "";
+    FILE *f = fopen(SELF_MARK, "r");
+    if (!f) {
+        return false;
+    }
+    CHECK(fread(b, 1, sizeof(b) - 1, f) == strlen(g_self_build) && !strcmp(b, g_self_build));
+    fclose(f);
+    return true;
+}
+void svcSynchronizePreemptionState(void)
+{
+    svc36();
+}
+void o2n_summary_write(const char *text)
+{
+    CHECK(self_marked() && *text); /* the mark is there before anything can go wrong */
+}
+void o2n_logfile_pump(void)
+{
+}
+
+/* died: what boot.c does then, both switches off. */
+static void self(const char *how, bool died)
+{
+    O2nCommit *c = &g_o2n_commit;
+    const bool off = died || !strcmp(how, "off"), card = g_card_size != 0;
+    const bool good = !off && (!strcmp(how, "good") || !strcmp(how, "cardonly") ||
+                               !strcmp(how, "wait"));
+    thread_in(&g_t[0]); /* the launcher's main thread: the kernel's rules hold for it too */
+    msg_fill();
+    __atomic_store_n(&c->limit, 0, __ATOMIC_RELEASE);
+    c->oom_tries = off || !strcmp(how, "cardonly") ? 0 : 6000;
+    c->oom_aside = c->oom_tries || card;
+    g_wrong_reads = !strcmp(how, "wrong");
+    g_bad_reads = !strcmp(how, "fails");
+    g_short_reads = !strcmp(how, "short");
+    g_bad_writes = !strcmp(how, "unwritten");
+    g_lose = !strcmp(how, "register");
+    extern uint8_t g_o2n_unpin_slots[];
+    const bool full = !strcmp(how, "inside"); /* no slot to wait in: it waits in the exception */
+    for (int i = 0; full && i < SLOTS; i++) {
+        *(volatile uint64_t *)(g_o2n_unpin_slots + 256 * i) = 1;
+    }
+    O2nCommit was = *c;
+    const int64_t used = g_used;
+    const u64 t0 = armGetSystemTick();
+    o2n_pack_selftest(g_self_build);
+    const double ms = (double)armTicksToNs(armGetSystemTick() - t0) / 1e6;
+
+    for (int i = 0; full && i < SLOTS; i++) {
+        *(volatile uint64_t *)(g_o2n_unpin_slots + 256 * i) = 0;
+    }
+
+    /* As if nothing had been, but for the switches if it found something. */
+    CHECK(ms < 1000 && g_used == used && self_marked() == died);
+    CHECK(!tls16(t_tls)[0] && !tls16(t_tls)[1] && !g_o2n_test_short);
+    msg_check("self");
+    if (!good) {
+        was.oom_tries = was.oom_aside = 0;
+    }
+    CHECK(!memcmp(&was, c, sizeof(was)));
+    for (uint64_t i = 0; i < o2n_commit_bitmap_words(NCH * CH, 16); i++) {
+        CHECK(!c->bitmap[i] && !c->holes[i] && !g_o2n_pack_bits[i]);
+    }
+    uint64_t lz, ow, st;
+    o2n_pack_bytes(&lz, &ow, &st);
+    CHECK(!lz && !ow && !st && !g_o2n_aside_count && !g_o2n_unpin_count);
+    CHECK(o2n_pack_card_on() == (good && card));
+    CHECK(!good || atomic_load(&g_creads) == (card ? 7 : 0));
+    CHECK(!off || !atomic_load(&g_cwrites));
+
+    /* And the game: one of the same chunks, with the card only if all was well. */
+    __atomic_store_n(&c->limit, NCH * CH, __ATOMIC_RELEASE);
+    g_wrong_reads = g_bad_reads = g_short_reads = g_bad_writes = 0;
+    g_lose = false;
+    const uint64_t p = LAZY + 2 * CH, r0 = atomic_load(&g_creads);
+    fill_pat(p);
+    if (good && card) {
+        to_card(p);
+    } else {
+        CHECK(pack_one(p));
+        nap(100000000);
+        CHECK(!o2n_pack_card_write(true) && !o2n_pack_card_drop(1ull << 30));
+    }
+    CHECK(good_pat(p));
+    CHECK((atomic_load(&g_creads) > r0) == (good && card) &&
+          g_o2n_aside_count == (good && card));
+    o2n_pack_log(true);
+    printf("self passed: %s, %s, %.0f ms\n", how,
+           off     ? "left out"
+           : good  ? "all well"
+                   : "found, and off for the run",
+           ms);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     for (int i = 1; i < argc; i++) {
         g_card_size = !strcmp(argv[i], "card") || !strcmp(argv[i], "reader") ||
-                              !strcmp(argv[i], "batch") || !strcmp(argv[i], "crowd")
+                              !strcmp(argv[i], "batch") || !strcmp(argv[i], "crowd") ||
+                              !strcmp(argv[i], "cores")
                           ? (NCH - 40) * CH
                           : g_card_size;
     }
+#if !defined(O2N_TEST_NO_CARD) && !defined(O2N_TEST_NO_SELF)
+    if (argc > 3 && !strcmp(argv[1], "self")) {
+        g_self_build = argv[3];
+        const bool died = strcmp(argv[2], "off") && o2n_pack_selftest_died(g_self_build);
+        const bool none = died || !strcmp(argv[2], "off") || !strcmp(argv[2], "wait") ||
+                          !strcmp(argv[2], "inside");
+        g_card_size = none ? 0 : (NCH - 40) * CH;
+        setup();
+        self(argv[2], died);
+        return 0;
+    }
+#endif
     setup();
 #ifndef O2N_TEST_NO_CARD
     if (g_card_size && (!strcmp(argv[1], "locks") || !strcmp(argv[1], "stress"))) { /* locks and stress, on a bad card */
@@ -2286,6 +2805,8 @@ int main(int argc, char **argv)
         batch();
     } else if (argc > 1 && !strcmp(argv[1], "crowd")) {
         crowd(argc > 2 ? atof(argv[2]) : 5);
+    } else if (argc > 1 && !strcmp(argv[1], "cores")) {
+        cores();
 #endif
 #ifndef O2N_TEST_OLD
     } else if (argc > 1 && !strcmp(argv[1], "held")) {

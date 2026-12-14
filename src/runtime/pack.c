@@ -111,19 +111,20 @@ static inline void unlock(void)
     __atomic_store_n(&g_lock, 0, __ATOMIC_RELEASE);
 }
 
-/* memory_pack_card: the lock is held while a chunk is read from the card, some
-   milliseconds. In the exception entry nobody waits for that: a thread that
-   can wait aside does so, and other threads' faults are served meanwhile. */
-static uint32_t g_card_reading;
-
-static inline bool lock_unless_reading(bool aside)
+/* In the exception entry nobody waits for the lock (nor for the pause lock) who
+   can wait aside: false then. Its holder may be outside the exception (a read
+   from the card takes milliseconds), and may be kept from running until this
+   thread leaves: a third one that faults inside a section on the holder's core
+   is pinned there and waits for the exception, and the kernel runs no other
+   thread of the process on a core whose pinned thread waits (mesosphere
+   kern_k_scheduler.cpp UpdateHighestPriorityThreadsImpl). All three would stop
+   for good. */
+static inline bool lock_or_aside(bool aside)
 {
-    for (uint32_t i = 0; __atomic_exchange_n(&g_lock, 1, __ATOMIC_ACQUIRE); i++) {
-        if (aside && __atomic_load_n(&g_card_reading, __ATOMIC_ACQUIRE)) {
-            return false;
-        }
-        svcSleepThread(i < 4 ? 0 : 50000);
+    if (aside) {
+        return trylock();
     }
+    lock();
     return true;
 }
 
@@ -540,6 +541,7 @@ bool o2n_pack_own_init(void)
 
 /* ---- packing (supervisor) */
 
+static bool g_testing;    /* o2n_pack_test_begin */
 static bool g_pack_burst; /* o2n_pack_set_burst */
 static uint32_t g_cold_s = O2N_PACK_COLD_SECONDS;
 
@@ -818,7 +820,6 @@ static bool card_fetch(uint64_t chunk, const Slot *s)
     const uint64_t from = (uint64_t)(s->ref - 1) * UNIT;
     const uint32_t size = (s->len + UNIT - 1u) / UNIT * UNIT;
     uint32_t rc = 0;
-    __atomic_store_n(&g_card_reading, 1, __ATOMIC_RELEASE);
     for (uint32_t done = 0; done < size && !rc;) {
         const uint64_t at = from + done;
         const uint32_t in = CHUNK - (uint32_t)(at % CHUNK);
@@ -841,7 +842,6 @@ static bool card_fetch(uint64_t chunk, const Slot *s)
         }
         done += n;
     }
-    __atomic_store_n(&g_card_reading, 0, __ATOMIC_RELEASE);
     for (uint32_t i = 0; i < 0x100 / 8; i++) {
         msg[i] = kept[i];
     }
@@ -859,6 +859,7 @@ static bool card_fetch(uint64_t chunk, const Slot *s)
    packed that long. Others later. With memory short, what is there. */
 static const O2nPackWriteRule k_card_steady = {O2N_PSTORE_UPP * 3 / 4, 10, 60};
 static const O2nPackWriteRule k_card_urgent = {O2N_PSTORE_UPP * 3 / 4, 0, 5};
+static const O2nPackWriteRule k_card_test = {0, 0, 0}; /* whatever is there */
 #define CARD_GIVE_UP 20u /* failed writes in a row: no more of them */
 /* A card takes some hundred TiB over its life; a run should still not write
    without end to pack the same chunks again and again. Then only when memory
@@ -876,7 +877,10 @@ uint64_t o2n_pack_card_write(bool urgent)
     lock();
     g_room.now = now_s();
     const uint32_t n = o2n_pstore_write_begin(&g_room, g_card_pages, O2N_PACK_CARD_RUN / CHUNK,
-                                              urgent ? &k_card_urgent : &k_card_steady, &first);
+                                              g_testing ? &k_card_test
+                                              : urgent  ? &k_card_urgent
+                                                        : &k_card_steady,
+                                              &first);
     unlock();
     if (!n) {
         return 0;
@@ -1175,7 +1179,7 @@ static uint32_t restore(uint64_t chunk, bool fault, bool quiet, bool entry)
                        !g_o2n_aside_here;
     const bool counts = c->oom_tries || g_card_pages; /* not without those switches */
     for (uint32_t tries = 0, bad = 0;; tries++) {
-        if (!lock_unless_reading(aside)) {
+        if (!lock_or_aside(aside)) {
             return O2N_COMMIT_ASIDE;
         }
         if (!bit_get(w.bits, w.idx)) {
@@ -1203,7 +1207,9 @@ static uint32_t restore(uint64_t chunk, bool fault, bool quiet, bool entry)
             unlock();
             return O2N_COMMIT_ASIDE;
         }
-        if (card && !card_fetch(chunk, s)) {
+        /* (The boot self-test wants the chunk back after a few tries all the
+           same: it finds it wrong and says so.) */
+        if (card && !card_fetch(chunk, s) && !(g_testing && bad >= CARD_AT_ONCE)) {
             unlock();
             if (++bad >= CARD_TRIES) {
                 g_st.card_lost++;
@@ -1218,8 +1224,11 @@ static uint32_t restore(uint64_t chunk, bool fault, bool quiet, bool entry)
         locked = true;
         if (quiet) {
             locked = o2n_pause_trylock();
-        } else {
+        } else if (!aside) {
             o2n_pause_lock();
+        } else if (!o2n_pause_trylock()) { /* as for the lock above */
+            unlock();
+            return O2N_COMMIT_ASIDE;
         }
         u64 t0 = armGetSystemTick();
         if (!quiet) {
@@ -1404,6 +1413,77 @@ static struct {
 static uint64_t g_sec_faults, g_sec_stuck, g_aside_failed;
 extern uint64_t g_o2n_aside_count; /* commit_asm.s */
 static uint64_t g_sec_kept[SECTION_KEPT]; /* the first different chunks */
+static uint64_t g_drop_zf; /* chunks dropped by zero fills */
+
+/* Outside the exception a thread holds the pack lock, and the SDK's lock of the
+   section it stands in, with no waiter's priority to carry it: the exception's
+   owner inherits its waiters' (KProcess::EnterUserException), and a pinned
+   thread stands above all others of the process (KThread::Pin). One of the
+   game's that computes on this core would hold up every fault that needs the
+   pack lock; one that comes to the SDK's lock spins for it without ever
+   yielding (a busy mutex waits with WFE), for good if it is not below this
+   thread, for the kernel has no time slices. So the thread runs above the
+   game's while it is here. A thread that runs at another priority than its own
+   (raised for a call to the graphics service, or inherited) is left as it is. */
+#define ASIDE_PRIO 25 /* above the graphics service (26), below the supervisor (24) */
+#define RAISED_MAX 32u
+static uint64_t g_raised[RAISED_MAX]; /* TLS of threads that went back into their section so */
+static uint32_t g_raised_n;
+
+/* Its own priority, to be put back, or -1: nothing changed. */
+static int32_t prio_up(void)
+{
+    const int32_t own = o2n_gate_own_priority(NULL);
+    s32 now = -1;
+    if (own <= ASIDE_PRIO || R_FAILED(svcGetThreadPriority(&now, CUR_THREAD_HANDLE)) ||
+        now != own || R_FAILED(svcSetThreadPriority(CUR_THREAD_HANDLE, ASIDE_PRIO))) {
+        return -1;
+    }
+    return own;
+}
+
+static void prio_back(int32_t own)
+{
+    for (uint32_t i = 0; own >= 0 && i < 4; i++) { /* again if the game changed it meanwhile */
+        svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)own);
+        const int32_t again = o2n_gate_own_priority(NULL);
+        if (again == own) {
+            break;
+        }
+        own = again;
+    }
+}
+
+/* Back into the section, whose lock the thread still holds: its priority goes
+   back when the section ends (o2n_pack_section_over), for between the lower
+   priority and the count another thread could take the core and spin. */
+static bool prio_later(uint64_t tls)
+{
+    for (uint32_t i = 0; i < RAISED_MAX; i++) {
+        uint64_t none = 0;
+        if (__atomic_compare_exchange_n(&g_raised[i], &none, tls, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_RELAXED)) {
+            __atomic_add_fetch(&g_raised_n, 1, __ATOMIC_RELEASE);
+            return true;
+        }
+    }
+    return false;
+}
+
+void o2n_pack_section_over(void)
+{
+    if (!__atomic_load_n(&g_raised_n, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    const uint64_t tls = (uint64_t)(uintptr_t)armGetTls();
+    for (uint32_t i = 0; i < RAISED_MAX; i++) {
+        if (__atomic_load_n(&g_raised[i], __ATOMIC_RELAXED) == tls) {
+            prio_back(o2n_gate_own_priority(NULL));
+            __atomic_store_n(&g_raised[i], 0, __ATOMIC_RELEASE);
+            __atomic_sub_fetch(&g_raised_n, 1, __ATOMIC_RELEASE);
+        }
+    }
+}
 
 static void section_note(uint64_t chunk)
 {
@@ -1416,17 +1496,17 @@ static void section_note(uint64_t chunk)
     }
 }
 
-void o2n_pack_section_fault(uint64_t far, uint32_t slot)
+void o2n_pack_section_fault(uint64_t far, uint32_t slot, uint32_t count)
 {
     uint8_t *tls = armGetTls();
     volatile uint16_t *t = (volatile uint16_t *)(tls + 0x100);
-    const uint16_t saved = t[0];
-    t[0] = 0;
-    if (t[1]) { /* pinned again since: it faults again, and comes back here */
+    const uint16_t saved = (uint16_t)count; /* the entry took it out: t[0] is 0 */
+    if (t[1]) { /* pinned all the same: it faults again, and comes back here */
         t[0] = saved;
         __atomic_add_fetch(&g_pinned_retry, 1, __ATOMIC_RELAXED);
         return;
     }
+    const int32_t prio = prio_up();
     const uint64_t chunk = far & ~(uint64_t)(CHUNK - 1);
     uint32_t n = 0;
     if (slot < SECTION_SLOTS) { /* the slot is this thread's until the trap */
@@ -1456,9 +1536,77 @@ void o2n_pack_section_fault(uint64_t far, uint32_t slot)
     }
     if (rc || n > SECTION_TRIES) {
         __atomic_add_fetch(&g_sec_stuck, 1, __ATOMIC_RELAXED);
+        prio_back(prio);
         return;
     }
+    if (prio >= 0 && !(saved && prio_later((uint64_t)(uintptr_t)tls))) {
+        prio_back(prio);
+    }
     t[0] = saved;
+}
+
+/* ---- for the boot self-test (packtest.c), before the game runs */
+
+void o2n_pack_test_begin(void)
+{
+    g_testing = true;
+    g_cold_s = 0;    /* a chunk's second read may pack it, however soon */
+    g_room.keep = 0; /* a store page that runs empty is unmapped */
+}
+
+bool o2n_pack_test_on_card(uint64_t chunk)
+{
+    Where w;
+    return where(chunk, false, &w) && bit_get(w.bits, w.idx) && on_card(w.s);
+}
+
+bool o2n_pack_test_end(uint64_t chunk, uint32_t n, O2nPackTest *t)
+{
+    *t = (O2nPackTest){.wrote = g_st.card_wrote,
+                       .reads = g_st.card_reads,
+                       .read_max_us = armTicksToNs(g_st.card_read_max) / 1000u,
+                       .aside = g_o2n_aside_count,
+                       .unpinned = g_o2n_unpin_count,
+                       .bad_reads = (uint32_t)g_st.card_bad,
+                       .write_rc = g_st.card_write_rc,
+                       .read_rc = g_st.card_read_rc,
+                       .no_alias = (uint32_t)g_st.alias_failed};
+    for (uint32_t i = 0; i < n; i++) {
+        Where w;
+        if (where(chunk + (uint64_t)i * CHUNK, false, &w)) {
+            *w.s = (Slot){0};
+        }
+    }
+    const bool empty = !g_room.pages && !g_room.units;
+    for (uint64_t p = 0; p < g_room.top; p++) {
+        g_room.at[p] = 0;
+    }
+    g_room.top = empty ? 0 : g_room.top;
+    g_room.keep = STORE_SPARE;
+    g_cold_s = O2N_PACK_COLD_SECONDS;
+    g_testing = false;
+    /* From here on the counts are the game's (also without the fault of
+       reclaim.c's section self-test, which EVT167's status lines took for one of
+       the game's). */
+    g_st = (__typeof__(g_st)){0};
+    for (uint32_t i = 0; i < SECTION_SLOTS; i++) {
+        g_sec_last[i] = (__typeof__(g_sec_last[0])){0};
+    }
+    for (uint32_t i = 0; i < SECTION_KEPT; i++) {
+        g_sec_kept[i] = 0;
+    }
+    g_sec_faults = g_sec_stuck = g_aside_failed = g_drop_zf = g_card_have = 0;
+    g_o2n_aside_count = g_o2n_unpin_count = 0;
+    g_pinned_retry = g_card_fails = 0;
+    return empty;
+}
+
+void o2n_pack_aside_off(void)
+{
+    O2nCommit *c = &g_o2n_commit;
+    g_card_pages = 0;
+    c->oom_tries = 0;
+    __atomic_store_n(&c->oom_aside, 0, __ATOMIC_RELEASE);
 }
 
 uint32_t o2n_pack_fault(uint64_t chunk)
@@ -1567,8 +1715,6 @@ void o2n_pack_crash_note(const char *name, uint64_t addr)
             s->back_s ? (long)(now - s->back_s) : -1L, s->seen_s ? (long)(now - s->seen_s) : -1L,
             now);
 }
-
-static uint64_t g_drop_zf;
 
 void o2n_pack_discard(uint64_t chunk)
 {

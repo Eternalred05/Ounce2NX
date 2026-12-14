@@ -2690,21 +2690,29 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                                        : "on (the lazy heap and the game's own memory)",
                  gi->memory_pack_steady_mib ? "below that many MiB free" : "off",
                  gi->memory_pack_steady_mib);
-        o2n_packcard_set(gi->memory_pack_card_mib);
+        /* Both switches off after a start that died in their self-test. */
+        char build[2 * BUILD_ID_SHOWN + 1];
+        own_build_id(build, sizeof(build));
+        const bool died = (gi->memory_pack_card_mib || gi->memory_oom_wait_s) &&
+                          o2n_pack_selftest_died(build);
+        const uint32_t card_mib = died ? 0 : gi->memory_pack_card_mib;
+        const uint32_t oom_wait_s = died ? 0 : gi->memory_oom_wait_s;
+        o2n_packcard_set(card_mib);
         o2n_reclaim_set_burst(gi->memory_pack_burst != 0);
         if (!o2n_commit_start((uint64_t)gi->lazy_heap_mib << 20, shift)) {
             O2N_ERR("lazy memory is not available; the game gets the real heap");
         } else {
             g_o2n_commit.oom_tries =
-                gi->memory_oom_wait_s * (uint32_t)(1000000000ull / O2N_COMMIT_OOM_WAIT_NS);
-            g_o2n_commit.oom_aside = gi->memory_oom_wait_s || gi->memory_pack_card_mib;
+                oom_wait_s * (uint32_t)(1000000000ull / O2N_COMMIT_OOM_WAIT_NS);
+            g_o2n_commit.oom_aside = oom_wait_s || card_mib;
             O2N_INFO("%s: memory_pack_card %u MiB, memory_pack_burst %s, memory_oom_wait %u s (%s)",
-                     O2N_GAME_INFO_NAME, gi->memory_pack_card_mib,
-                     gi->memory_pack_burst ? "on" : "off", gi->memory_oom_wait_s,
+                     O2N_GAME_INFO_NAME, card_mib, gi->memory_pack_burst ? "on" : "off",
+                     oom_wait_s,
                      g_o2n_commit.oom_aside
                          ? "a thread that finds no memory waits outside the exception"
                          : "a thread that finds no memory waits 2 s, in the exception");
             o2n_reclaim_own();
+            o2n_pack_selftest(build);
         }
     } else {
         O2N_INFO("memory = real: the game gets the real heap");

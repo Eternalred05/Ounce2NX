@@ -7,7 +7,7 @@ screenshots, is in [PROGRESS.md](PROGRESS.md).
 ## Where it stands
 
 Latest tested build: **EVT167** (`0.1.117-evt167`, 2026-12-13); the table
-is its state. **EVT168** (`0.1.118-evt168`, 2026-12-14) is out for testing:
+is its state. **EVT169** (`0.1.119-evt169`, 2026-12-14) is out for testing:
 [what it changes](PROGRESS.md#evt168-long-frames-and-the-warp).
 
 | What | State |

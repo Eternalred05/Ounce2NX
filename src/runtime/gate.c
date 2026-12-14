@@ -2176,6 +2176,17 @@ static void dispatch(O2nGateFrame *f, uint64_t game_fp, const uint64_t *in)
     case 0x2D: /* UnmapPhysicalMemory(addr, size) */
         phys_call(n, in, r, site_of(f));
         break;
+    case 0x36: /* SynchronizePreemptionState, at the end of one of the SDK's sections */
+        /* Only a pinned thread may call it: from any other it ends the process
+           (EVT168). The SDK looked at the flag, but a fault served since then
+           (o2n_unpin_tramp) has let the thread go already. */
+        if (*(volatile uint16_t *)((uintptr_t)armGetTls() + 0x102)) {
+            o2n_svc_invoke(r, n);
+        } else {
+            r[0] = 0;
+        }
+        o2n_pack_section_over();
+        break;
     default:
         if (n >= 0x80) {
             if (__atomic_fetch_add(&g_unimpl_logged[n - 0x80], 1, __ATOMIC_RELAXED) == 0) {
