@@ -2112,4 +2112,59 @@ of the plants. The card gets a new fix pack, with the same six mesh shaders rebu
   works out the light of those alone (`gpu_mesh_light`). On a PC the old and new
   shaders gave the same vertices for every leaf that can show.
 
-**Result.** Not tested yet.
+**Result.** One run, handheld, first on battery and then on the charger. It ended
+in the Sacred Forest Meadow. The log has no crash. The player spoke of the speed
+only, so whether the ground's textures came out right is not known yet.
+
+| Place | GPU clock, MHz | ms a frame | GPU, ms |
+|---|---|---|---|
+| Sacred Forest Meadow, the last three stretches | 922 | 70 to 74 | 69 to 73 |
+| Other places | 922 | 33.5 to 38 | |
+
+- The second dispatch brought no clear gain: the plants' shaders cost about as much
+  a vertex as in EVT177.
+- 54 textures were converted at a bind.
+- The meadow is held up by the GPU alone. Of 69 ms, the colour pass takes 34 and
+  the depth pass before it 14. The plants' mesh shaders take some 42 ms of it all,
+  and the grass alone 12.5 in the colour pass.
+
+### EVT179 (12-14)
+
+**Change.** For the speed of the meadow's plants. The card gets a new fix pack.
+- The likely cause, not measured on the console: the GPU keeps 512 registers a lane for all the thread groups that wait
+  for memory at once. The plants' shaders took 255 each, so only two groups fitted,
+  and both waited for memory most of the time.
+- Why so many: a leaf took its light from the eight light probes around it, 56 of its
+  some 72 memory reads, and kept all the numbers until the end. Now it takes one of
+  the eight, picked with the odds their weights give (`o2n_probe.py`). The pick comes
+  from the plant's place, so a leaf keeps its probe from frame to frame. This is the
+  one change that can be seen: neighbouring plants may differ a little more in light.
+- Those eight shaders are then held to 80 registers, so six groups fit. 126 other
+  mesh shaders are held to 128, for four.
+- The test for hidden leaves used a box around each leaf. It now also asks for the
+  leaf's own depth at the pixel and for the pixel to be inside the leaf.
+- `gpu_mesh_light` goes to `alternate`: the log will say whether the second dispatch
+  still pays.
+- 37 much-used pixel shaders are rebuilt with the faster compiler of EVT172, which had
+  only been used for mesh and compute shaders.
+
+By a model of the GPU's waits, the grass could get through up to four times as fast;
+slow memory may leave less of that. 30 fps in the meadow is not expected from this
+alone, least of all on battery.
+
+On a PC the new plant shaders gave the same results as the old ones when the eight
+probes are equal, but for one run of 120 of one shader, where the test itself read
+an address that holds nothing. No leaf with a pixel of its own was left out.
+
+The same comparison for the 126 other mesh shaders was still running when this was
+written: 56 done, all equal. A check of the shaders' scheduling found no hazard in any
+of the new mesh and pixel shaders it can read.
+
+**Result.** The speed is not measured yet. The transfer to the card broke off: the new
+program arrived, the new fix pack and `game.ini` did not. One run on the charger (GPU
+at 922 MHz) used the new program with EVT178's shaders and settings, so it says
+nothing about the changes above. It went through 3,149 frames and more without a GPU
+error, at 50 to 68 ms a frame in play, where the GPU took 38 to 59 of them.
+
+The work pauses here. To go on: put the fix pack and `game.ini` of EVT179 on the card
+and time the meadow at the same GPU clock as EVT178's 70 to 74 ms.
