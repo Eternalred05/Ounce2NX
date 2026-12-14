@@ -24,7 +24,11 @@ def build(root, directory):
     (directory / 'commit_asm.S').write_text(asm)
     binary = directory / 'section_fault'
     old = 'o2n_pause_thread' not in (root / 'include/o2n/reclaim.h').read_text()
+    no_card = not (root / 'include/o2n/packcard.h').exists()
+    no_batch = 'o2n_pack_batch_begin' not in (root / 'include/o2n/pack.h').read_text()
     subprocess.run([CC, *(['-DO2N_TEST_OLD'] if old else []),
+                    *(['-DO2N_TEST_NO_CARD'] if no_card else []),
+                    *(['-DO2N_TEST_NO_BATCH'] if no_batch else []),
                     '-O2', '-g', '-Wall', '-static', '-pthread', '-fno-builtin-printf',
                     '-I', str(ROOT / 'tests/section_fault'), '-I', str(root / 'include'),
                     str(ROOT / 'tests/section_fault_aarch64.c'), str(directory / 'commit_asm.S'),
@@ -64,6 +68,25 @@ class SectionFault(unittest.TestCase):
 
     def test_no_write_is_lost_while_chunks_are_packed(self):
         self.assertIn('stress passed', self.run_mode('stress', '5'))
+
+    def test_a_thread_without_memory_keeps_no_other_fault_out(self):
+        self.assertIn('aside passed', self.run_mode('aside'))
+
+    def test_chunks_come_back_whole_from_the_card(self):
+        self.assertIn('card passed', self.run_mode('card'))
+
+    def test_a_card_read_keeps_no_fault_out(self):
+        self.assertIn('reader passed', self.run_mode('reader'))
+
+    def test_no_pack_pause_is_lost_to_a_card_read(self):
+        self.assertIn('batch passed', self.run_mode('batch'))
+
+    def test_many_threads_wait_for_memory_and_go_on(self):
+        self.assertIn('crowd passed', self.run_mode('crowd', '5'))
+
+    def test_no_write_is_lost_with_the_store_on_a_bad_card(self):
+        self.assertIn('stress passed', self.run_mode('stress', '5', 'card'))
+        self.assertIn('locks passed', self.run_mode('locks', '5', 'card'))
 
 
 if __name__ == '__main__':

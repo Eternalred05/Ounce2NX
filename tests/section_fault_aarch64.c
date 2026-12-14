@@ -22,7 +22,15 @@
  * again once it is clear that it does not), "locks <seconds>" (threads that
  * come together to one of the SDK's busy mutexes in a packed chunk: no lock
  * taken twice), "stress <seconds>" (threads that write and check their own words while a supervisor
- * packs, with a graphics service thread that is not paused by a pack pause). */
+ * packs, with a graphics service thread that is not paused by a pack pause), "aside" (a thread
+ * without memory waits while others fault: how long does the exception slot hold them up), "card"
+ * (chunks that come back from the SD card, with reads that fail, stop short or bring wrong bytes),
+ * "reader" (while a thread reads the card, another's touch of a packed chunk keeps no fault out),
+ * "batch" (pack pauses while threads read the card: none is lost), "crowd <seconds>" (more threads
+ * than memory: a limit as the kernel has it, all of them waiting for memory at times, the supervisor
+ * packing and dropping meanwhile; every word they wrote is checked).
+ * "locks" and "stress" take "card" as a further word: then the store's pages go to a card and out
+ * of memory meanwhile, reads and writes of it fail at times, and so do maps. */
 #define _GNU_SOURCE
 #include <switch.h>
 
@@ -50,6 +58,9 @@
 #include "o2n/giveback.h"
 #include "o2n/pack.h"
 #include "o2n/reclaim.h"
+#ifndef O2N_TEST_NO_CARD
+#include "o2n/packcard.h"
+#endif
 
 #define CH 0x10000ull
 #define NCH 512ull /* chunks of each space */
@@ -91,6 +102,7 @@ typedef struct {
 static KThread g_t[MAXT];
 static _Atomic uint32_t g_nt;
 static __thread KThread *me;
+static _Atomic(KThread *) g_exc_owner; /* the thread in a user exception */
 static uint32_t g_service; /* handle: index + 1 */
 
 static volatile uint16_t *tls16(uint8_t *tls)
@@ -179,7 +191,11 @@ Result svcSetThreadActivity(Handle h, ThreadActivity a)
         }
         nap(10000);
         if (i > 1000000) {
-            die("pausing thread %u never ends: it stays pinned", h - 1);
+            die("pausing thread %u never ends: %s (state %d, in the kernel %d, the exception is "
+                "thread %ld's)",
+                h - 1, tls16(t->tls)[1] ? "it stays pinned" : "it runs", atomic_load(&t->state),
+                atomic_load(&t->in_kernel),
+                atomic_load(&g_exc_owner) ? (long)(atomic_load(&g_exc_owner) - g_t) : -1L);
         }
     }
     atomic_store(&t->stopped, 1); /* it does not run: no interrupt pins it any more */
@@ -201,6 +217,9 @@ enum { P_NONE, P_RW, P_R, P_LOCKED };
 static uint8_t g_page[3 * NCH * 16];
 static _Atomic int g_map_fails; /* the next maps fail this often */
 static _Atomic uint64_t g_maps;
+static int64_t g_used;           /* pages mapped; under the page table lock */
+static _Atomic int64_t g_limit;  /* at most that many, 0: no limit */
+static _Atomic uint64_t g_limited;
 
 static int64_t page_of(uint64_t a)
 {
@@ -236,6 +255,15 @@ static uint32_t k_map(uint64_t a, uint64_t size)
     if (left > 0) {
         return 0xd001;
     }
+    int64_t need = 0;
+    for (uint64_t p = a; p < a + size; p += 0x1000) {
+        const int64_t k = page_of(p);
+        need += k >= 0 && g_page[k] == P_NONE;
+    }
+    if (atomic_load(&g_limit) && g_used + need > atomic_load(&g_limit)) {
+        atomic_fetch_add(&g_limited, 1);
+        return 0x10801;
+    }
     for (uint64_t p = a; p < a + size; p += 0x1000) {
         int64_t k = page_of(p);
         if (k < 0) {
@@ -248,14 +276,20 @@ static uint32_t k_map(uint64_t a, uint64_t size)
                 die("map 0x%lx: %s", (unsigned long)p, strerror(errno));
             }
             g_page[k] = P_RW;
+            g_used++;
         }
     }
     atomic_fetch_add(&g_maps, 1);
     return 0;
 }
 
+static _Atomic uint64_t g_ipc_lo, g_ipc_hi; /* a request in flight names this memory */
+
 static uint32_t k_unmap(uint64_t a, uint64_t size)
 {
+    if (a < atomic_load(&g_ipc_hi) && a + size > atomic_load(&g_ipc_lo)) {
+        die("unmap of 0x%lx, which a request in flight names", (unsigned long)a);
+    }
     for (uint64_t p = a; p < a + size; p += 0x1000) {
         int64_t k = page_of(p);
         if (k < 0 || g_page[k] == P_LOCKED) {
@@ -264,6 +298,7 @@ static uint32_t k_unmap(uint64_t a, uint64_t size)
     }
     munmap((void *)a, size);
     for (uint64_t p = a; p < a + size; p += 0x1000) {
+        g_used -= g_page[page_of(p)] != P_NONE;
         g_page[page_of(p)] = P_NONE;
     }
     return 0;
@@ -373,6 +408,16 @@ Result svcGetInfo(u64 *out, u32 id0, Handle h, u64 id1)
 {
     (void)h;
     (void)id1;
+    if (id0 == InfoType_TotalMemorySize) {
+        *out = atomic_load(&g_limit) ? (u64)atomic_load(&g_limit) << 12 : 1ull << 40;
+        return 0;
+    }
+    if (id0 == InfoType_UsedMemorySize) {
+        pt_lock();
+        *out = (u64)g_used << 12;
+        pt_unlock();
+        return 0;
+    }
     *out = id0 == InfoType_StackRegionAddress ? STACKS : STACKS_SIZE;
     return 0;
 }
@@ -438,7 +483,6 @@ typedef struct {
 _Static_assert(offsetof(Frame, esr) == 0x6c && offsetof(Frame, far) == 0x70, "frame");
 static Frame g_frame __attribute__((aligned(16)));
 static uint8_t g_exc_stack[0x2000] __attribute__((aligned(16)));
-static _Atomic(KThread *) g_exc_owner;
 static KThread g_nobody; /* the owner when the main thread has no KThread */
 
 static struct fpsimd_context *fp_of(ucontext_t *u)
@@ -677,14 +721,115 @@ void o2n_log_long(int level, const char *fmt, ...)
         putchar('\n');
     }
 }
+/* The SD card: a file of the store's size, with a thread's message buffer
+   overwritten by every read (the request and its reply are built there), and
+   reads and writes that take a while and go wrong at the rates set. */
+static uint64_t g_card_size;
+#ifndef O2N_TEST_NO_CARD
+static uint8_t *g_card;
+static _Atomic uint32_t g_bad_reads, g_wrong_reads, g_short_reads, g_bad_writes; /* one in n */
+static _Atomic uint64_t g_creads, g_cwrites, g_cfails;
+static _Atomic uint32_t g_dice = 1;
+static _Atomic long g_read_ns = 150000;
+
+static bool one_in(uint32_t n)
+{
+    uint32_t v = atomic_fetch_add(&g_dice, 0x9e3779b9u) * 2654435761u;
+    return n && (v >> 7) % n == 0;
+}
+
+void o2n_packcard_set(uint32_t mib)
+{
+    (void)mib;
+}
+uint64_t o2n_packcard_start(void)
+{
+    if (g_card_size) {
+        g_card = malloc(g_card_size);
+        memset(g_card, 0xCC, g_card_size); /* an earlier run's */
+    }
+    return g_card_size;
+}
+uint32_t o2n_packcard_write(uint64_t off, const void *from, uint32_t size)
+{
+    may_call(0x21);
+    static uint8_t was[1 << 20];
+    if (size > sizeof(was) || off + size > g_card_size || (off | size) % CH) {
+        die("card write 0x%lx+0x%x", (unsigned long)off, size);
+    }
+    atomic_store(&g_ipc_lo, (uint64_t)from);
+    atomic_store(&g_ipc_hi, (uint64_t)from + size);
+    memcpy(was, from, size);
+    k_enter();
+    nap(400000);
+    k_leave();
+    if (memcmp(was, from, size)) {
+        die("the store changed at 0x%lx while it was written to the card", (unsigned long)from);
+    }
+    atomic_store(&g_ipc_hi, 0);
+    atomic_fetch_add(&g_cwrites, 1);
+    if (one_in(g_bad_writes)) { /* torn: half of it is there */
+        memcpy(g_card + off, was, size / 2);
+        atomic_fetch_add(&g_cfails, 1);
+        return 0x1234;
+    }
+    memcpy(g_card + off, was, size);
+    return 0;
+}
+uint32_t o2n_packcard_read(uint64_t off, void *to, uint32_t size, uint64_t *got)
+{
+    may_call(0x21);
+    if (atomic_load(&g_exc_owner) == (me ? me : &g_nobody) && tls16(t_tls)[1]) {
+        die("card read on a pinned thread");
+    }
+    if (off + size > g_card_size || off % 512 || size % 512 || !size) {
+        die("card read 0x%lx+0x%x", (unsigned long)off, size);
+    }
+    memset(t_tls, 0xA5, 0x100);
+    k_enter();
+    if (me) {
+        atomic_store(&me->state, WAITING);
+    }
+    nap(atomic_load(&g_read_ns));
+    if (me) {
+        atomic_store(&me->state, RUN);
+    }
+    k_leave();
+    atomic_fetch_add(&g_creads, 1);
+    *got = size;
+    if (one_in(g_bad_reads)) {
+        atomic_fetch_add(&g_cfails, 1);
+        return 0x1234;
+    }
+    memcpy(to, g_card + off, size);
+    if (one_in(g_wrong_reads)) {
+        atomic_fetch_add(&g_cfails, 1);
+        ((uint8_t *)to)[size / 3] ^= 0x10;
+    } else if (one_in(g_short_reads)) {
+        atomic_fetch_add(&g_cfails, 1);
+        *got = size / 2;
+    }
+    return 0;
+}
+#else
+#define o2n_oom_tries() O2N_COMMIT_OOM_TRIES
+#endif
+
 static const O2nGbOps k_gb = {o2n_commit_svc_unmap, o2n_commit_svc_map, o2n_safe_all_zero,
                               o2n_pack_restore_range};
 /* gate.c's, but for the log line. */
+static void gate_wait(void)
+{
+    __atomic_store_n(&g_o2n_commit.oom_want, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_o2n_commit.oom_waits, 1, __ATOMIC_RELAXED);
+    svcSleepThread((s64)O2N_COMMIT_OOM_WAIT_NS);
+}
+
 uint32_t o2n_gate_commit(uint64_t addr, uint64_t size)
 {
     uint32_t rc = o2n_gb_back(&g_o2n_gb, addr, size, &k_gb);
-    for (uint32_t t = 0; o2n_commit_rc_waits(rc) && t < O2N_COMMIT_OOM_TRIES; t++) {
-        svcSleepThread((s64)O2N_COMMIT_OOM_WAIT_NS);
+    for (uint32_t t = 0; o2n_commit_rc_waits(rc) && t < o2n_oom_tries(); t++) {
+        gate_wait();
         rc = o2n_gb_back(&g_o2n_gb, addr, size, &k_gb);
     }
     if (rc) {
@@ -692,8 +837,8 @@ uint32_t o2n_gate_commit(uint64_t addr, uint64_t size)
     }
     uint64_t chunk = 0;
     rc = o2n_commit_try_range(&g_o2n_commit, addr, size, &chunk);
-    for (uint32_t t = 0; o2n_commit_rc_waits(rc) && t < O2N_COMMIT_OOM_TRIES; t++) {
-        svcSleepThread((s64)O2N_COMMIT_OOM_WAIT_NS);
+    for (uint32_t t = 0; o2n_commit_rc_waits(rc) && t < o2n_oom_tries(); t++) {
+        gate_wait();
         rc = o2n_commit_try_range(&g_o2n_commit, addr, size, &chunk);
     }
     return rc;
@@ -712,6 +857,16 @@ static void thread_in(KThread *t)
         me = t;
         atomic_store(&t->state, RUN);
     }
+}
+
+/* Its last act: a pause that comes after this finds it gone, and none that comes
+   in between leaves it marked as running. */
+static void thread_out(void)
+{
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, NULL);
+    atomic_store(&me->state, GONE);
 }
 
 static void setup(void)
@@ -813,6 +968,22 @@ static bool good_pat(uint64_t chunk)
         }
     }
     return true;
+}
+
+/* Each thread's message buffer holds bytes of its own all the time: nothing
+   the runtime does under a fault may change them. */
+static void msg_fill(void)
+{
+    memset(t_tls, 0x40 + (int)(me ? me - g_t : 0), 0x100);
+}
+
+static void msg_check(const char *who)
+{
+    for (int i = 0; i < 0x100; i++) {
+        if (t_tls[i] != 0x40 + (int)(me ? me - g_t : 0)) {
+            die("%s: the thread's message buffer changed at +0x%x", who, i);
+        }
+    }
 }
 
 /* Packs one chunk, as a stage does. */
@@ -945,6 +1116,279 @@ static void unit(void)
     printf("unit passed\n");
 }
 
+/* ---- a thread that waits for memory */
+
+#ifndef O2N_TEST_NO_CARD
+extern uint64_t g_o2n_aside_count;
+#endif
+static _Atomic int g_step;
+static const char *_Atomic g_waited_bad;
+
+static void *waits_thread(void *arg)
+{
+    const uint64_t *a = arg;
+    thread_in(&g_t[0]);
+    msg_fill();
+    for (int k = 0; a[k]; k++) {
+        while (atomic_load(&g_step) != 2 * k + 1) {
+            nap(20000);
+        }
+        t_can = true;
+        if (sigsetjmp(t_recover, 1)) {
+            atomic_store(&g_waited_bad, "went to the crash path");
+            atomic_store(&g_step, -1);
+            return NULL;
+        }
+        o2n_commit_test_regs(a[k]); /* finds no memory */
+        t_can = false;
+        const char *bad = regs_of(a[k]);
+        CHECK(!tls16(t_tls)[0] && !tls16(t_tls)[1]);
+        msg_check("waits");
+        if (bad) {
+            die("waits %d: %s", k, bad);
+        }
+        atomic_store(&g_step, 2 * k + 2);
+    }
+    return NULL;
+}
+
+/* The supervisor here is the main thread: it reads unmapped memory (as its
+   status lines did) while the other thread finds none, and gives it some only
+   after that. Up to EVT167 the read came back once the wait was over, which
+   ended in the crash path. */
+static void aside(void)
+{
+    const uint64_t lazy = LAZY + 5 * CH, own = OWN + 9 * CH, out = OWN + 20 * CH,
+                   hole = LAZY + 7 * CH;
+    fill_pat(lazy);
+    fill_pat(own);
+    *(volatile uint64_t *)hole = 1;
+    CHECK(pack_one(lazy) && pack_one(own) && o2n_gb_give(&g_o2n_gb, out, CH, &k_gb) == CH);
+    /* pages of a mapped chunk a reclaim gave back */
+    CHECK(!o2n_commit_svc_unmap(hole, 0x8000));
+    __atomic_fetch_or(&g_o2n_commit.holes[0], 1ull << 7, __ATOMIC_RELEASE);
+    static uint64_t where_[6];
+    where_[0] = LAZY + 30 * CH; /* never mapped */
+    where_[1] = hole;
+    where_[2] = out;
+    where_[3] = lazy;
+    where_[4] = own;
+    static const char *const what[] = {"a chunk never mapped", "a hole", "an own chunk given back",
+                                       "a packed lazy chunk", "a packed own chunk"};
+#ifndef O2N_TEST_NO_CARD
+    g_o2n_commit.oom_aside = 1;
+    g_o2n_commit.oom_tries = 1u << 30;
+#endif
+    g_t[0].game = true;
+    atomic_store(&g_t[0].state, WAITING);
+    atomic_store(&g_nt, 1);
+    pthread_t t;
+    pthread_create(&t, NULL, waits_thread, where_);
+    double worst = 0;
+    for (int k = 0; k < 5; k++) {
+        const uint64_t w0 = __atomic_load_n(&g_o2n_commit.oom_waits, __ATOMIC_RELAXED);
+        atomic_store(&g_map_fails, 1 << 30);
+        atomic_store(&g_step, 2 * k + 1);
+        while (__atomic_load_n(&g_o2n_commit.oom_waits, __ATOMIC_RELAXED) < w0 + 3) {
+            nap(50000);
+        }
+        for (int i = 0; i < 20; i++) {
+            const u64 t0 = armGetSystemTick();
+            CHECK(o2n_safe_all_zero((void *)(LAZY + 200 * CH), 64) == -1);
+            const double ms = (double)armTicksToNs(armGetSystemTick() - t0) / 1e6;
+            worst = ms > worst ? ms : worst;
+            nap(100000);
+        }
+        printf("aside: the thread waits at %s; a read of unmapped memory comes back after at most "
+               "%.1f ms\n",
+               what[k], worst);
+        if (atomic_load(&g_step) < 0) {
+            printf("aside FAILED: the thread that waited %s\n", atomic_load(&g_waited_bad));
+            exit(3);
+        }
+        CHECK(atomic_load(&g_step) == 2 * k + 1);
+        atomic_store(&g_map_fails, 0);
+        while (atomic_load(&g_step) == 2 * k + 1) {
+            nap(50000);
+        }
+        CHECK(atomic_load(&g_step) == 2 * k + 2);
+    }
+    pthread_join(t, NULL);
+    for (uint64_t a = lazy + 0x400; a < lazy + CH; a += 8) { /* past the registers' dump */
+        CHECK(*(volatile uint64_t *)a == pat(a));
+        CHECK(*(volatile uint64_t *)(a - lazy + own) == pat(a - lazy + own));
+    }
+    CHECK(worst < 50);
+#ifndef O2N_TEST_NO_CARD
+    CHECK(g_o2n_aside_count >= 5);
+    /* In vain: the crash path, once the wait is over, and no thread that goes
+       round for good. */
+    g_o2n_commit.oom_tries = 500;
+    atomic_store(&g_map_fails, 1 << 30);
+    t_can = true;
+    const uint32_t c0 = atomic_load(&g_crashes);
+    if (!sigsetjmp(t_recover, 1)) {
+        *(volatile uint64_t *)(LAZY + 50 * CH) = 1;
+        die("no crash");
+    }
+    t_can = false;
+    CHECK(atomic_load(&g_crashes) == c0 + 1 && !g_o2n_commit.oom_aside);
+    atomic_store(&g_map_fails, 0);
+#ifndef O2N_TEST_NO_BATCH
+    /* The shortage is over: the next one waits outside the exception again. */
+    o2n_oom_over();
+    CHECK(g_o2n_commit.oom_aside == 1);
+    const uint64_t a0 = g_o2n_aside_count;
+    atomic_store(&g_map_fails, 20);
+    *(volatile uint64_t *)(LAZY + 51 * CH) = 1;
+    CHECK(g_o2n_aside_count == a0 + 1 && !atomic_load(&g_map_fails));
+    g_o2n_commit.oom_tries = 0; /* neither switch: never */
+    o2n_oom_over();
+    CHECK(!g_o2n_commit.oom_aside);
+#endif
+#endif
+    o2n_pack_log(true);
+    printf("aside passed\n");
+}
+
+/* ---- chunks that come back from the card */
+
+#ifdef O2N_TEST_NO_BATCH /* the sources before o2n_pack_batch_begin */
+#define SLOTS 32
+#define BATCH_BEGIN() false
+#define BATCH_END() ((void)0)
+#else
+#define SLOTS 64 /* commit_asm.s UNPIN_SLOTS */
+#define BATCH_BEGIN() o2n_pack_batch_begin()
+#define BATCH_END() o2n_pack_batch_end()
+#endif
+
+#ifndef O2N_TEST_NO_CARD
+/* Packs the chunk, has the store's pages written, and unmaps them. */
+static void to_card(uint64_t chunk)
+{
+    nap(300000000); /* past its back-off */
+    CHECK(pack_one(chunk));
+    while (o2n_pack_card_write(true)) {
+    }
+    nap(10000000); /* 10 s: settled, whatever the pages hold */
+    while (o2n_pack_card_write(true)) {
+    }
+    CHECK(o2n_pack_card_drop(1ull << 30));
+}
+
+static void card_unit(void)
+{
+    const uint64_t many = 40;
+    msg_fill();
+    g_o2n_commit.oom_aside = 1;
+    g_o2n_commit.oom_tries = 4000;
+    for (uint64_t i = 0; i < many; i++) { /* enough blobs for some to go over a page's end */
+        fill_pat(LAZY + (60 + i) * CH);
+        CHECK(pack_one(LAZY + (60 + i) * CH));
+    }
+    uint64_t lz, ow, st0, st1;
+    o2n_pack_bytes(&lz, &ow, &st0);
+    nap(10000000);
+    uint64_t wrote = 0, n;
+    while ((n = o2n_pack_card_write(true)) != 0) {
+        wrote += n;
+    }
+    const uint64_t dropped = o2n_pack_card_drop(1ull << 30);
+    o2n_pack_bytes(&lz, &ow, &st1);
+    printf("card: %lu KiB packed in %lu KiB of store; %lu KiB written, %lu KiB given back, %lu KiB "
+           "left (the empty pages)\n",
+           (unsigned long)(lz >> 10), (unsigned long)(st0 >> 10), (unsigned long)(wrote >> 10),
+           (unsigned long)(dropped >> 10), (unsigned long)(st1 >> 10));
+    CHECK(wrote == dropped && dropped && st0 - st1 == dropped);
+    const uint64_t r0 = atomic_load(&g_creads);
+    for (uint64_t i = 0; i < many; i++) {
+        CHECK(good_pat(LAZY + (60 + i) * CH));
+        msg_check("card");
+    }
+    CHECK(atomic_load(&g_creads) >= r0 + many);
+
+    /* A touch, with every register; inside a section; own memory. */
+    const uint64_t p = LAZY + 5 * CH, q = OWN + 9 * CH;
+    fill_pat(p);
+    fill_pat(q);
+    to_card(p);
+    o2n_commit_test_regs(p);
+    CHECK(!regs_of(p));
+    msg_check("a touch");
+    to_card(q);
+    o2n_commit_test_regs(q);
+    CHECK(!regs_of(q));
+    to_card(q);
+    in_section_regs(q, "a chunk on the card, of the game's own memory");
+    msg_check("in a section");
+    to_card(p);
+    CHECK(!o2n_pack_restore_range(p, 8) && good_pat(p + 0) == false); /* an SVC names it */
+    for (uint64_t a = p + 0x400; a < p + CH; a += 8) {
+        CHECK(*(volatile uint64_t *)a == pat(a));
+        CHECK(*(volatile uint64_t *)(a - p + q) == pat(a - p + q));
+    }
+
+    /* No slot to wait in: read in the exception. */
+    extern uint8_t g_o2n_unpin_slots[];
+    to_card(p);
+    for (int i = 0; i < SLOTS; i++) {
+        *(volatile uint64_t *)(g_o2n_unpin_slots + 256 * i) = 1;
+    }
+    const uint64_t a0 = g_o2n_aside_count;
+    CHECK(*(volatile uint64_t *)(p + 0x400) == pat(p + 0x400) && g_o2n_aside_count == a0);
+    msg_check("in the exception");
+    for (int i = 0; i < SLOTS; i++) {
+        *(volatile uint64_t *)(g_o2n_unpin_slots + 256 * i) = 0;
+    }
+
+    /* Reads that fail, stop short or bring wrong bytes, and maps that fail. */
+    atomic_store(&g_bad_reads, 2);
+    atomic_store(&g_wrong_reads, 2);
+    atomic_store(&g_short_reads, 2);
+    for (int i = 0; i < 3; i++) {
+        const uint64_t c = LAZY + (110 + (uint64_t)i) * CH;
+        fill_pat(c);
+        to_card(c);
+        atomic_store(&g_map_fails, 7);
+        CHECK(good_pat(c));
+        msg_check("bad reads");
+    }
+    CHECK(atomic_load(&g_cfails) > 0);
+    printf("card: %lu of %lu reads went wrong, every chunk came back whole\n",
+           (unsigned long)atomic_load(&g_cfails), (unsigned long)atomic_load(&g_creads));
+
+    /* A failed write leaves the page in memory. */
+    atomic_store(&g_bad_reads, 0);
+    atomic_store(&g_wrong_reads, 0);
+    atomic_store(&g_short_reads, 0);
+    atomic_store(&g_bad_writes, 1);
+    const uint64_t d = LAZY + 120 * CH;
+    fill_pat(d);
+    CHECK(pack_one(d));
+    nap(10000000);
+    CHECK(!o2n_pack_card_write(true));
+    atomic_store(&g_bad_writes, 0);
+    const uint64_t r1 = atomic_load(&g_creads);
+    (void)o2n_pack_card_drop(1ull << 30);
+    CHECK(good_pat(d) && atomic_load(&g_creads) == r1);
+
+    /* The file is overwritten: the chunk never comes back wrong. */
+    to_card(LAZY + 111 * CH);
+    memset(g_card, 0, g_card_size);
+    t_can = true;
+    const uint32_t c0 = atomic_load(&g_crashes);
+    if (!sigsetjmp(t_recover, 1)) {
+        (void)*(volatile uint64_t *)(LAZY + 111 * CH);
+        die("a lost chunk was read");
+    }
+    t_can = false;
+    CHECK(atomic_load(&g_crashes) == c0 + 1);
+    o2n_pack_log(true);
+    printf("card passed\n");
+}
+#endif
+
 /* ---- the freeze: rounds of one fault in a second */
 
 static void *loop_thread(void *arg)
@@ -1005,7 +1449,7 @@ static void *held_thread(void *arg)
         sched_yield();
     }
     section_out();
-    atomic_store(&me->state, GONE);
+    thread_out();
     return NULL;
 }
 
@@ -1077,8 +1521,10 @@ static void *writer(void *arg)
     thread_in(&g_t[id]);
     uint32_t s = 0x1234567u * (id + 1), base = 0;
     uint64_t *last = calloc(2 * NCH, 8);
+    msg_fill();
     for (uint64_t n = 1; !atomic_load(&g_stop); n++) {
         if (n % 400 == 0) {
+            msg_check("writer");
             base = rnd(&s); /* the working set moves: the rest goes cold */
             for (int k = 0; k < 100; k++) {
                 if (id == WRITERS - 1 && atomic_load(&g_hint[k % 8])) {
@@ -1111,7 +1557,7 @@ static void *writer(void *arg)
         *(volatile uint64_t *)a = last[c];
         atomic_fetch_add_explicit(&g_ops, 1, memory_order_relaxed);
     }
-    atomic_store(&g_t[id].state, GONE);
+    thread_out();
     return NULL;
 }
 
@@ -1136,7 +1582,7 @@ static void *section_thread(void *arg)
         atomic_fetch_add(&g_secs, 1);
         nap(n % 64 ? 1000 : 8000000);
     }
-    atomic_store(&g_t[id].state, GONE);
+    thread_out();
     return NULL;
 }
 
@@ -1167,7 +1613,7 @@ static void *zero_thread(void *arg)
         }
         atomic_fetch_add(&g_fills, 1);
     }
-    atomic_store(&g_t[id].state, GONE);
+    thread_out();
     return NULL;
 }
 
@@ -1180,13 +1626,31 @@ static _Atomic uint64_t g_given_up;
 #define PAUSE(h, at) o2n_pause_thread(h, at, 500000)
 #endif
 
+static _Atomic uint64_t g_asked_back;
+
 /* The supervisor: prepares cold chunks, then packs them with the game's
-   threads paused (not the service). */
+   threads paused (not the service). With a card it writes the store there and
+   takes its memory back, at times all of it, and maps fail now and then. */
 static void supervise(double secs)
 {
     u64 t0 = armGetSystemTick();
     uint64_t cur = 0;
+    uint32_t s = 5;
     while (armTicksToNs(armGetSystemTick() - t0) < (u64)(secs * 1e9)) {
+        (void)s;
+#ifndef O2N_TEST_NO_CARD
+        if (g_card_size) {
+            o2n_pack_set_burst(rnd(&s) % 2);
+            (void)o2n_pack_card_write(rnd(&s) % 2);
+            if (rnd(&s) % 8 == 0) {
+                atomic_fetch_add(&g_asked_back,
+                                 o2n_pack_card_drop(rnd(&s) % 3 ? CH * (rnd(&s) % 64) : 1u << 30));
+            }
+            if (rnd(&s) % 16 == 0) {
+                atomic_store(&g_map_fails, (int)(rnd(&s) % 30));
+            }
+        }
+#endif
         uint64_t cand[24], hash[24];
         uint32_t n = 0;
         for (uint32_t k = 0; k < 400 && n < 24; k++) {
@@ -1208,6 +1672,7 @@ static void supervise(double secs)
         uint8_t at[MAXT];
         bool p[MAXT], ok = true;
         uint32_t nt = o2n_gate_threads_at(h, at, MAXT);
+        const bool batch = BATCH_BEGIN();
         o2n_pause_lock();
         for (uint32_t i = 0; i < nt; i++) {
             uint32_t rc = PAUSE(h[i], at[i]);
@@ -1234,6 +1699,9 @@ static void supervise(double secs)
             }
         }
         o2n_pause_unlock();
+        if (batch) {
+            BATCH_END();
+        }
         for (uint32_t i = 0; i < n; i++) {
             if (cand[i]) {
                 o2n_pack_cancel(cand[i]);
@@ -1244,6 +1712,26 @@ static void supervise(double secs)
             atomic_store(&g_hint[i], 0);
         }
     }
+}
+
+/* locks_on_card: not 0 in the locks test, the chunks of locks that were on the
+   card only when their threads came to them (all in sections: none of those
+   faults counts as one that waited aside). */
+static void card_sum(uint32_t locks_on_card)
+{
+    (void)locks_on_card;
+#ifndef O2N_TEST_NO_CARD
+    if (g_card_size) {
+        printf("with the card: %lu writes, %lu reads, %lu of both went wrong, %lu MiB of store given "
+               "back, %lu faults waited outside the exception\n",
+               (unsigned long)g_cwrites, (unsigned long)g_creads, (unsigned long)g_cfails,
+               (unsigned long)(g_asked_back >> 20), (unsigned long)g_o2n_aside_count);
+        if (locks_on_card ? g_creads < locks_on_card
+                          : !g_creads || !g_cfails || !g_o2n_aside_count || !g_asked_back) {
+            die("the card was not tested (%u chunks of locks were on it)", locks_on_card);
+        }
+    }
+#endif
 }
 
 static void stress(double secs, bool sections)
@@ -1284,6 +1772,7 @@ static void stress(double secs, bool sections)
            "%lu pauses given up), %lu zero fills\n",
            (unsigned long)g_ops, (unsigned long)g_packs, (unsigned long)g_secs, (unsigned long)sc,
            (unsigned long)g_given_up, (unsigned long)g_fills);
+    card_sum(0);
 }
 
 /* ---- locks: the SDK's busy mutex (taken with the count set, as its code has
@@ -1354,7 +1843,7 @@ static void *locker(void *arg)
         busy_unlock(l);
         atomic_fetch_add(&g_secs, 1);
     }
-    atomic_store(&g_t[id].state, GONE);
+    thread_out();
     return NULL;
 }
 
@@ -1384,6 +1873,25 @@ static void locks(double secs)
     for (uint32_t i = 0; i < LOCKERS; i++) {
         pthread_create(&th[i], NULL, locker, (void *)(uintptr_t)i);
     }
+    uint32_t on_card = 0;
+#ifndef O2N_TEST_NO_CARD
+    /* A lock that comes back in a section is never packed again, so its one
+       time is from the card: packed, written and dropped before anybody comes. */
+    if (g_card_size) {
+        nap(50000000);
+        supervise(2);
+        for (uint32_t i = 0; i < 4000 && o2n_pack_card_write(true) + 1; i++) {
+            nap(1000000);
+        }
+        atomic_fetch_add(&g_asked_back, o2n_pack_card_drop(1u << 30));
+        for (uint32_t k = 0; k < 2 * NLOCK; k++) {
+            const uint64_t c = LAZY + (k < NLOCK ? 100 + k : 120 + k - NLOCK) * CH;
+            on_card += (g_o2n_pack_bits[(c - LAZY) / CH / 64] >> ((c - LAZY) / CH % 64)) & 1;
+        }
+        printf("locks: %u of %u chunks of locks and counts are packed, %lu MiB of store given back\n",
+               on_card, 2 * NLOCK, (unsigned long)(g_asked_back >> 20));
+    }
+#endif
     pthread_create(&th[LOCKERS], NULL, rounds, NULL);
     nap(50000000);
     supervise(secs);
@@ -1401,15 +1909,384 @@ static void locks(double secs)
            "pauses given up\n",
            bad ? "FAILED" : "passed", (unsigned long)g_secs, (unsigned long)bad,
            (unsigned long)g_packs, (unsigned long)g_o2n_unpin_count, (unsigned long)g_given_up);
+    card_sum(on_card ? on_card : 1);
     _exit(bad ? 1 : 0);
 }
+
+#ifndef O2N_TEST_NO_CARD
+/* ---- the card while others need memory */
+
+static void *touch_thread(void *arg)
+{
+    const uint64_t *a = arg; /* the thread's place, then chunks of fill_pat, 0 */
+    thread_in(&g_t[a[0]]);
+    msg_fill();
+    for (int k = 1; a[k]; k++) {
+        if (!good_pat(a[k])) {
+            die("chunk 0x%lx came back wrong", (unsigned long)a[k]);
+        }
+    }
+    msg_check("touch");
+    atomic_fetch_add(&g_ran, 1);
+    thread_out();
+    return NULL;
+}
+
+/* One thread reads its chunk from a slow card; another touches a chunk that is
+   packed in memory. That one waits for the first (one restore at a time), but
+   outside the exception: the main thread's reads of unmapped memory, which need
+   the exception too, do not wait. */
+static void reader(void)
+{
+    static uint64_t a[3] = {0, LAZY + 5 * CH, 0}, b[3] = {1, LAZY + 6 * CH, 0};
+    g_o2n_commit.oom_aside = 1;
+    g_o2n_commit.oom_tries = 4000;
+    fill_pat(a[1]);
+    fill_pat(b[1]);
+    to_card(a[1]);
+    CHECK(pack_one(b[1]));
+    atomic_store(&g_read_ns, 90000000);
+    for (int i = 0; i < 2; i++) {
+        g_t[i].game = true;
+        atomic_store(&g_t[i].state, WAITING);
+    }
+    atomic_store(&g_nt, 2);
+    pthread_t t[2];
+    pthread_create(&t[0], NULL, touch_thread, a);
+    nap(15000000);
+    pthread_create(&t[1], NULL, touch_thread, b);
+    nap(10000000);
+    CHECK(!atomic_load(&g_ran));
+    double worst = 0;
+    for (int i = 0; i < 40; i++) {
+        const u64 t0 = armGetSystemTick();
+        CHECK(o2n_safe_all_zero((void *)(LAZY + 200 * CH), 64) == -1);
+        const double ms = (double)armTicksToNs(armGetSystemTick() - t0) / 1e6;
+        worst = ms > worst ? ms : worst;
+        nap(500000);
+    }
+    pthread_join(t[0], NULL);
+    pthread_join(t[1], NULL);
+    printf("reader: with a card read of 90 ms under way, a read of unmapped memory comes back after "
+           "at most %.1f ms\n",
+           worst);
+    if (worst > 30) {
+        printf("reader FAILED\n");
+        exit(3);
+    }
+    printf("reader passed\n");
+}
+
+/* Two threads fetch one chunk after the other from the card, while the
+   supervisor packs other chunks, 24 a pause. */
+static void batch(void)
+{
+    enum { EACH = 150, COLD = 400 };
+    static uint64_t a[2][EACH + 2];
+    g_o2n_commit.oom_aside = 1;
+    g_o2n_commit.oom_tries = 4000;
+    for (uint64_t i = 0; i < 2 * EACH; i++) {
+        const uint64_t c = LAZY + i * CH;
+        a[i % 2][0] = i % 2;
+        a[i % 2][1 + i / 2] = c;
+        fill_pat(c);
+        uint64_t h;
+        (void)o2n_pack_prepare(c, &h);
+    }
+    nap(10000000);
+    for (uint64_t i = 0; i < 2 * EACH; i++) {
+        uint64_t h;
+        const uint64_t c = LAZY + i * CH;
+        CHECK(o2n_pack_prepare(c, &h) == 1 && o2n_pack_commit(c, h));
+    }
+    nap(10000000);
+    while (o2n_pack_card_write(true)) {
+    }
+    CHECK(o2n_pack_card_drop(1ull << 30));
+    for (uint64_t i = 0; i < COLD; i++) {
+        uint64_t h;
+        fill_pat(OWN + i * CH);
+        (void)o2n_pack_prepare(OWN + i * CH, &h);
+    }
+    nap(10000000);
+    atomic_store(&g_read_ns, 8000000);
+    for (int i = 0; i < 2; i++) {
+        g_t[i].game = true;
+        atomic_store(&g_t[i].state, WAITING);
+    }
+    atomic_store(&g_nt, 2);
+    pthread_t t[2];
+    for (int i = 0; i < 2; i++) {
+        pthread_create(&t[i], NULL, touch_thread, a[i]);
+    }
+    nap(20000000);
+    uint32_t ready = 0, packed = 0, pauses = 0, empty = 0;
+    for (uint64_t i = 0; i + 24 <= COLD && !atomic_load(&g_ran); i += 24) {
+        uint64_t h[24];
+        uint32_t got = 0, n = 0;
+        uint64_t c[24];
+        for (uint64_t k = 0; k < 24; k++) {
+            if (o2n_pack_prepare(OWN + (i + k) * CH, &h[n]) == 1) {
+                c[n++] = OWN + (i + k) * CH;
+            }
+        }
+        uint32_t hd[MAXT];
+        uint8_t at[MAXT];
+        nap(400000); /* reclaim.c gives its core and priority back here */
+        const uint32_t nt = o2n_gate_threads_at(hd, at, MAXT);
+        const bool held = BATCH_BEGIN();
+        o2n_pause_lock();
+        bool p[MAXT];
+        for (uint32_t k = 0; k < nt; k++) {
+            p[k] = !PAUSE(hd[k], at[k]);
+        }
+        for (uint32_t k = 0; k < n; k++) {
+            got += o2n_pack_commit(c[k], h[k]);
+        }
+        for (uint32_t k = 0; k < nt; k++) {
+            if (p[k]) {
+                svcSetThreadActivity(hd[k], ThreadActivity_Runnable);
+            }
+        }
+        o2n_pause_unlock();
+        if (held) {
+            BATCH_END();
+        }
+        for (uint32_t k = 0; k < n; k++) {
+            o2n_pack_cancel(c[k]);
+        }
+        ready += n;
+        packed += got;
+        pauses++;
+        empty += !got;
+        nap(1000000);
+    }
+    const bool early = atomic_load(&g_ran) != 0;
+    pthread_join(t[0], NULL);
+    pthread_join(t[1], NULL);
+    printf("batch: %u of %u chunks packed in %u pauses while the card was read all the time; %u "
+           "pauses packed nothing%s\n",
+           packed, ready, pauses, empty, early ? " (the reads ended first)" : "");
+    if (pauses < 4 || packed * 10 < ready * 9) {
+        printf("batch FAILED\n");
+        exit(3);
+    }
+    printf("batch passed\n");
+}
+
+/* Many more bytes than memory. */
+#define CROWD 14
+#define CROWD_CH 600u /* chunks: what the store's range and the card have room for */
+static _Atomic uint64_t g_crowd_ops[CROWD];
+
+static void *crowd_thread(void *arg)
+{
+    const uint32_t id = (uint32_t)(uintptr_t)arg;
+    thread_in(&g_t[id]);
+    uint32_t s = 0x2345671u * (id + 1), base = 0;
+    uint64_t *last = calloc(2 * NCH, 8);
+    msg_fill();
+    /* All of them are known before one touches anything: a restore pauses the
+       threads it knows. */
+    atomic_fetch_add(&g_ran, 1);
+    while (atomic_load(&g_ran) < CROWD) {
+        nap(20000);
+    }
+    for (uint64_t n = 1; !atomic_load(&g_stop); n++) {
+        if (n % 64 == 0) {
+            msg_check("crowd");
+            base = rnd(&s);
+        }
+        const uint32_t c = (base + rnd(&s) % 8) % CROWD_CH;
+        uint64_t a = (c < NCH ? LAZY + c * CH : OWN + (c - NCH) * CH) +
+                     (((c * 4096ull + id * 640) % 0xf000) & ~63ull) + id * 8;
+        const uint64_t v = *(volatile uint64_t *)a, want = last[c] ? last[c] : pat(a);
+        if (v != want) {
+            die("crowd %u: chunk %u at 0x%lx reads 0x%lx, not 0x%lx", id, c, (unsigned long)a,
+                (unsigned long)v, (unsigned long)want);
+        }
+        last[c] = n << 8 | id;
+        *(volatile uint64_t *)a = last[c];
+        atomic_fetch_add(&g_crowd_ops[id], 1);
+    }
+    thread_out();
+    return NULL;
+}
+
+/* One supervisor tick: what reclaim.c does when a map failed. */
+static uint32_t crowd_pack(uint64_t *cur)
+{
+    uint64_t cand[24], hash[24];
+    uint32_t n = 0, got = 0;
+    for (uint32_t k = 0; k < CROWD_CH && n < 24; k++) {
+        const uint64_t i = (*cur)++ % CROWD_CH;
+        const uint64_t a = i < NCH ? LAZY + i * CH : OWN + (i - NCH) * CH;
+        if ((i < NCH ? !o2n_commit_mapped(&g_o2n_commit, a) : o2n_gb_is_out(&g_o2n_gb, a)) ||
+            !o2n_pack_candidate(a)) {
+            continue;
+        }
+        if (o2n_pack_prepare(a, &hash[n]) == 1) {
+            cand[n++] = a;
+        }
+    }
+    if (!n) {
+        return 0;
+    }
+    uint32_t h[MAXT];
+    uint8_t at[MAXT];
+    bool p[MAXT], ok = true;
+    uint32_t nt = o2n_gate_threads_at(h, at, MAXT);
+    const bool held = BATCH_BEGIN();
+    o2n_pause_lock();
+    for (uint32_t i = 0; i < nt; i++) {
+        const uint32_t rc = PAUSE(h[i], at[i]);
+        p[i] = !rc;
+        if (rc == O2N_PAUSE_SECTION) {
+            nt = i;
+            ok = false;
+        }
+    }
+    for (uint32_t i = 0; i < n && ok; i++) {
+        got += o2n_pack_commit(cand[i], hash[i]);
+    }
+    o2n_pack_store_fill();
+    for (uint32_t i = 0; i < nt; i++) {
+        if (p[i]) {
+            svcSetThreadActivity(h[i], ThreadActivity_Runnable);
+        }
+    }
+    o2n_pause_unlock();
+    if (held) {
+        BATCH_END();
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        o2n_pack_cancel(cand[i]);
+    }
+    atomic_fetch_add(&g_packs, got);
+    return got;
+}
+
+static void crowd(double secs)
+{
+    g_o2n_commit.oom_aside = 1;
+    g_o2n_commit.oom_tries = 20000; /* some 20 s: far more than the test's shortages take */
+    for (uint64_t i = 0; i < CROWD_CH; i++) {
+        fill_pat(i < NCH ? LAZY + i * CH : OWN + (i - NCH) * CH);
+    }
+    CHECK(!o2n_commit_svc_unmap(OWN + (CROWD_CH - NCH) * CH, (2 * NCH - CROWD_CH) * CH));
+    uint64_t cur = 0;
+    o2n_pack_set_burst(true);
+    const int64_t limit = 18ll << 8; /* MiB in pages */
+    for (int k = 0; g_used > limit - (6 << 8) && k < 400; k++) {
+        (void)crowd_pack(&cur);
+        while (o2n_pack_card_write(true)) {
+        }
+        (void)o2n_pack_card_drop(1ull << 30);
+        nap(1000000);
+    }
+    o2n_pack_set_burst(false);
+    printf("crowd: %ld MiB of %llu in memory at the start, the limit is %ld\n",
+           (long)(g_used >> 8), CROWD_CH * CH >> 20, (long)(limit >> 8));
+    CHECK(g_used <= limit - (6 << 8));
+    atomic_store(&g_limit, limit);
+    for (uint32_t i = 0; i < CROWD; i++) {
+        g_t[i].game = true;
+        atomic_store(&g_t[i].state, GONE); /* until it runs */
+    }
+    atomic_store(&g_nt, CROWD);
+    pthread_t t[CROWD];
+    for (uint32_t i = 0; i < CROWD; i++) {
+        pthread_create(&t[i], NULL, crowd_thread, (void *)(uintptr_t)i);
+    }
+    const u64 t0 = armGetSystemTick();
+    uint64_t seen[CROWD] = {0}, ticks = 0, shorts = 0;
+    u64 moved[CROWD];
+    double still = 0;
+    for (uint32_t i = 0; i < CROWD; i++) {
+        moved[i] = t0;
+    }
+    while (armTicksToNs(armGetSystemTick() - t0) < (u64)(secs * 1e9)) {
+        const bool oom = __atomic_exchange_n(&g_o2n_commit.oom_want, 0, __ATOMIC_ACQ_REL);
+        const bool tight = oom || g_used > limit - (3 << 8);
+        ticks++;
+        shorts += oom;
+        if (tight) {
+            for (int k = 0; k < 4 && o2n_pack_card_write(true); k++) {
+            }
+            (void)o2n_pack_card_drop(4ull << 20);
+            o2n_pack_set_burst(true);
+            (void)crowd_pack(&cur);
+            o2n_pack_set_burst(false);
+        } else {
+            nap(500000);
+        }
+        const u64 now = armGetSystemTick();
+        for (uint32_t i = 0; i < CROWD; i++) {
+            const uint64_t ops = atomic_load(&g_crowd_ops[i]);
+            if (ops != seen[i]) {
+                seen[i] = ops;
+                moved[i] = now;
+            }
+            const double w = (double)armTicksToNs(now - moved[i]) / 1e9;
+            still = w > still ? w : still;
+            if (w > 15) {
+                o2n_pack_log(true);
+                die("crowd: thread %u has not moved for 15 s (%ld of %ld pages used)", i,
+                    (long)g_used, (long)limit);
+            }
+        }
+    }
+    atomic_store(&g_stop, true);
+    atomic_store(&g_limit, 0);
+    uint64_t ops = 0;
+    for (uint32_t i = 0; i < CROWD; i++) {
+        pthread_join(t[i], NULL);
+        ops += atomic_load(&g_crowd_ops[i]);
+    }
+    o2n_pack_log(true);
+    printf("crowd passed: %lu checked words by %d threads, the longest wait of one %.2f s; %lu maps "
+           "found no memory, %lu waits, %lu of %lu ticks short; %lu packs, %lu card reads\n",
+           (unsigned long)ops, CROWD, still, (unsigned long)g_limited,
+           (unsigned long)g_o2n_commit.oom_waits, (unsigned long)shorts, (unsigned long)ticks,
+           (unsigned long)g_packs, (unsigned long)g_creads);
+    CHECK(g_limited && shorts && g_creads);
+}
+#endif
 
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    for (int i = 1; i < argc; i++) {
+        g_card_size = !strcmp(argv[i], "card") || !strcmp(argv[i], "reader") ||
+                              !strcmp(argv[i], "batch") || !strcmp(argv[i], "crowd")
+                          ? (NCH - 40) * CH
+                          : g_card_size;
+    }
     setup();
+#ifndef O2N_TEST_NO_CARD
+    if (g_card_size && (!strcmp(argv[1], "locks") || !strcmp(argv[1], "stress"))) { /* locks and stress, on a bad card */
+        g_bad_reads = 30;
+        g_wrong_reads = 30;
+        g_short_reads = 30;
+        g_bad_writes = 15;
+        g_o2n_commit.oom_aside = 1;
+        g_o2n_commit.oom_tries = 100000;
+    }
+#endif
     if (argc > 1 && !strcmp(argv[1], "loop")) {
         loop();
+    } else if (argc > 1 && !strcmp(argv[1], "aside")) {
+        aside();
+#ifndef O2N_TEST_NO_CARD
+    } else if (argc > 1 && !strcmp(argv[1], "card")) {
+        card_unit();
+    } else if (argc > 1 && !strcmp(argv[1], "reader")) {
+        reader();
+    } else if (argc > 1 && !strcmp(argv[1], "batch")) {
+        batch();
+    } else if (argc > 1 && !strcmp(argv[1], "crowd")) {
+        crowd(argc > 2 ? atof(argv[2]) : 5);
+#endif
 #ifndef O2N_TEST_OLD
     } else if (argc > 1 && !strcmp(argv[1], "held")) {
         held();
@@ -1417,7 +2294,8 @@ int main(int argc, char **argv)
     } else if (argc > 1 && !strcmp(argv[1], "locks")) {
         locks(argc > 2 ? atof(argv[2]) : 5);
     } else if (argc > 1 && !strcmp(argv[1], "stress")) {
-        stress(argc > 2 ? atof(argv[2]) : 5, !(argc > 3 && !strcmp(argv[3], "nosections")));
+        stress(argc > 2 ? atof(argv[2]) : 5,
+               !(argc > 3 && !strcmp(argv[argc - 1], "nosections")));
     } else {
         unit();
     }

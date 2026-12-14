@@ -6,7 +6,9 @@ screenshots, is in [PROGRESS.md](PROGRESS.md).
 
 ## Where it stands
 
-Latest test build: **EVT167** (`0.1.117-evt167`, 2026-12-13).
+Latest tested build: **EVT167** (`0.1.117-evt167`, 2026-12-13); the table
+is its state. **EVT168** (`0.1.118-evt168`, 2026-12-14) is out for testing:
+[what it changes](PROGRESS.md#evt168-long-frames-and-the-warp).
 
 | What | State |
 |---|---|
@@ -18,7 +20,7 @@ Latest test build: **EVT167** (`0.1.117-evt167`, 2026-12-13).
 | Entrance hall of the Spirit Temple, on battery | 61 ms a frame (about 16 fps) |
 | Doors between rooms | Work |
 | Warp with the ocarina | **Runs out of memory** in its loading screen |
-| Single frames | A few keep the GPU busy for 0.2 to 0.8 s, cause unknown |
+| Single frames | A few take 0.2 to 0.8 s, while the game packs the picture of an autosave |
 
 Times are from one Switch 1 in handheld mode, on battery, with a clock tool:
 CPU 1785 MHz, GPU 614 MHz, memory 1600 MHz. Play has gone through the Desert
@@ -32,11 +34,13 @@ play is smooth.
 ## What is left
 
 - Memory for the warp: the next scene loads while the old one still stands.
-  In EVT167 the game mapped some 570 MiB more in 23 seconds.
+  In EVT167 the game mapped some 570 MiB more in 23 seconds. EVT168 moves
+  packed memory to the SD card and lets threads wait for memory.
 - Speed: frames are limited by the GPU. In a room's frame of 55 ms, the
   largest passes are the colour pass (12 ms), the depth prepass (10 ms) and
   a 128x128 pass (7 ms). Mesh draws take 16 ms in all, inside those passes.
-- The single slow frames, and the texture that flickers.
+- The single slow frames (EVT168 has a fix to test), and the texture that
+  flickers.
 
 ## How it runs on a Switch 1
 
@@ -89,6 +93,9 @@ The profile's keys, each with its reason, are in
   Use this fork's settings app: the released 0.1.2 does not know 256, and
   saved 512 over it in EVT163.
 - `memory = lazy`, `memory_pack = on` and `memory_pack_steady = 768`
+- `memory_pack_card = 512`: needs 512 MiB free on the SD card, for
+  `/switch/ounce2nx/memory-pack.bin`. With less, the file gets smaller, and
+  below 64 MiB there is none.
 - `game_mode = handheld`: the game's docked settings are too heavy.
 - `diagnostics = off`: with it on, the game stops at boot.
 

@@ -21,8 +21,8 @@ Other games are untested.
 
 ## Zelda: Ocarina of Time (this fork)
 
-This fork works toward the Switch 2's Zelda: Ocarina of Time. The latest test
-build is EVT167 (2026-12-13).
+This fork works toward the Switch 2's Zelda: Ocarina of Time. The latest
+tested build is EVT167 (2026-12-13), and EVT168 is out for testing.
 
 <img src="docs/zelda-evt/evt167.jpg" width="480" alt="EVT167: the Spirit Temple on a Switch 1, on battery">
 
@@ -154,7 +154,8 @@ Nintendo. Game names belong to their owners.
   priority when memory is short
   ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1)); and
   memory brought in for a thread that faults inside a preemption-free
-  section, outside the exception
+  section, outside the exception, and packed memory moved to a file on the
+  SD card
   ([2e96055](https://github.com/WhiteCoreWebUI/Ounce2NX/commit/2e96055))
 - [robbcocco](https://github.com/robbcocco): the IPC buffers a request in
   flight keeps from memory passes

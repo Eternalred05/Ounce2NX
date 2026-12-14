@@ -27,6 +27,10 @@
  *    that range (a reclaim's read-only moment) and a translation fault in a
  *    chunk whose bit is clear (mapped again by another thread meanwhile)
  *    are retried like the lazy heap's repeats;
+ *  - where such a fault finds no memory, or packed bytes that are on the SD
+ *    card, and g_o2n_commit.oom_aside is set (EVT168), the thread waits or reads
+ *    outside the exception, at o2n_unpin_tramp, so other faults are served
+ *    meanwhile (at 80);
  *  - a data abort at o2n_safe_all_zero's load resumes at its fix-up, which
  *    returns -1 (diagnostics read memory the game owns: a buffer in an IPC
  *    request is NotMapped until the reply, kern_k_page_table_base.cpp);
@@ -49,7 +53,8 @@
 #define F_PSTATE 0x60
 /* A pinned thread's state while it lets itself go (see the entry), and the
    stack it brings the memory in on (o2n_unpin_tramp). */
-#define UNPIN_SLOTS 32
+#define UNPIN_SLOTS 64 /* pack.c SECTION_SLOTS; with more threads waiting than
+                          that, the next one waits in the exception */
 #define UNPIN_SLOT_SHIFT 8
 #define UNPIN_SLOT  (1 << UNPIN_SLOT_SHIFT) /* tls, x0..x8, lr, sp, pc, pstate, x9..x17,
                                                the fault address (0xb8), x18 (0xc0) */
@@ -76,7 +81,9 @@
 #define C_GAVE_UP    0x5c
 #define C_PCS        0x60
 #define C_OOM_WANT   0x860
+#define C_OOM_ASIDE  0x864
 #define C_OOM_WAITS  0x868
+#define RC_ASIDE     0xfffe          /* O2N_COMMIT_ASIDE */
 #define OOM_TRIES    400             /* O2N_COMMIT_OOM_TRIES */
 #define RC_NOMEM     0xd001          /* O2N_COMMIT_RC_NOMEM; RC_LIMIT is 0x10801 */
 #define REPEAT_FAST  8               /* resumed at once */
@@ -95,6 +102,17 @@
     .macro load_state reg
     adrp    \reg, g_o2n_commit
     add     \reg, \reg, :lo12:g_o2n_commit
+    .endm
+
+    /* Branches to \no if a wait must take place in the exception: oom_aside is
+       0, or no slot was free (g_o2n_aside_here). Clobbers x4, x5. */
+    .macro aside_or no
+    load_state x4
+    ldr     w5, [x4, #C_OOM_ASIDE]
+    cbz     w5, \no
+    adrp    x5, g_o2n_aside_here
+    ldr     w5, [x5, :lo12:g_o2n_aside_here]
+    cbnz    w5, \no
     .endm
 
     /* *(u64 *)addr += 1, atomically. Clobbers x6, w7. */
@@ -167,7 +185,9 @@ __wrap___libnx_exception_entry:
     mov     w0, #0
     svc     #0x28                   /* ReturnFromException(0) */
     brk     #0
-60: mrs     x6, tpidrro_el0
+60: adrp    x6, g_o2n_aside_here
+    str     wzr, [x6, :lo12:g_o2n_aside_here]
+    mrs     x6, tpidrro_el0
     ldrh    w7, [x6, #0x102]
     cbz     w7, 61f
     adr     x3, o2n_safe_all_zero_load
@@ -180,7 +200,26 @@ __wrap___libnx_exception_entry:
     lsr     w3, w2, #26
     cmp     w3, #0x24               /* data abort from EL0 */
     b.ne    61f
+    adrp    x3, g_o2n_unpin_count
+    add     x3, x3, :lo12:g_o2n_unpin_count
+    b       85f
+    /* From the entry's own paths, with x1 the frame and x0, x9..x30 and sp as
+       at the entry: the thread waits for memory, or reads the SD card, outside
+       the exception, as a pinned thread does. Not if it has a slot already (a
+       fault in what it does there): then it waits here. */
+80: mrs     x6, tpidrro_el0
     adrp    x4, g_o2n_unpin_slots
+    add     x4, x4, :lo12:g_o2n_unpin_slots
+    mov     w5, #UNPIN_SLOTS
+83: ldr     x7, [x4]
+    cmp     x7, x6
+    b.eq    86f
+    add     x4, x4, #UNPIN_SLOT
+    subs    w5, w5, #1
+    b.ne    83b
+    adrp    x3, g_o2n_aside_count
+    add     x3, x3, :lo12:g_o2n_aside_count
+85: adrp    x4, g_o2n_unpin_slots
     add     x4, x4, :lo12:g_o2n_unpin_slots
     mov     w5, #UNPIN_SLOTS
 62: ldaxr   x7, [x4]
@@ -192,8 +231,12 @@ __wrap___libnx_exception_entry:
     add     x4, x4, #UNPIN_SLOT
     subs    w5, w5, #1
     b.ne    62b
-    b       61f                     /* no slot: as before */
-64: ldp     x2, x3, [x1, #0x00]
+86: adrp    x4, g_o2n_aside_here    /* no slot: in the exception, as before */
+    mov     w5, #1
+    str     w5, [x4, :lo12:g_o2n_aside_here]
+    b       61f
+64: atomic_inc x3
+    ldp     x2, x3, [x1, #0x00]
     stp     x2, x3, [x4, #0x08]
     ldp     x2, x3, [x1, #0x10]
     stp     x2, x3, [x4, #0x18]
@@ -209,9 +252,6 @@ __wrap___libnx_exception_entry:
     str     w2, [x4, #0x68]
     ldr     x2, [x1, #F_FAR]
     str     x2, [x4, #0xb8]
-    adrp    x5, g_o2n_unpin_count
-    add     x5, x5, :lo12:g_o2n_unpin_count
-    atomic_inc x5
     str     x4, [x1, #0x00]         /* x0: the slot */
     adr     x6, o2n_unpin_tramp
     str     x6, [x1, #F_PC]
@@ -324,7 +364,10 @@ __wrap___libnx_exception_entry:
     mov     w6, #RC_NOMEM
     cmp     w0, w6
     b.ne    19f
-18: ldr     x6, [sp, #0x70]
+18: aside_or 81f
+    mov     w6, #2                  /* restored below, then to 80 */
+    b       36f
+81: ldr     x6, [sp, #0x70]
     cmp     x6, #OOM_TRIES
     b.hs    34f
     add     x6, x6, #1
@@ -357,6 +400,8 @@ __wrap___libnx_exception_entry:
     ldp     x14, x15, [sp, #0x40]
     ldp     x16, x17, [sp, #0x50]
     add     sp, sp, #0x80
+    cmp     w6, #2
+    b.eq    80b
     cbnz    w6, 90f
     load_state x4
 
@@ -427,7 +472,7 @@ __wrap___libnx_exception_entry:
     stp     x29, x30, [sp, #0x60]
     str     x5, [sp, #0x70]
     mov     x0, x2
-    bl      o2n_pack_fault
+    bl      o2n_pack_fault          /* (chunk): 0, RC_ASIDE or a failure */
     mov     w6, w0
     ldp     x0, x1, [sp, #0x00]
     ldp     x9, x10, [sp, #0x10]
@@ -438,8 +483,12 @@ __wrap___libnx_exception_entry:
     ldp     x29, x30, [sp, #0x60]
     ldr     x5, [sp, #0x70]
     mov     sp, x5
-    cbnz    w6, 99f
-    mov     w0, #0
+    cbz     w6, 88f
+    mov     w5, #RC_ASIDE
+    cmp     w6, w5
+    b.eq    80b
+    b       99f
+88: mov     w0, #0
     svc     #0x28                   /* ReturnFromException(0): resume */
     brk     #0
 
@@ -534,7 +583,11 @@ __wrap___libnx_exception_entry:
     mov     w6, #RC_NOMEM
     cmp     w0, w6
     b.ne    33f
-32: ldr     x6, [sp, #0x68]
+32: aside_or 82f
+    ldp     x16, x17, [sp, #0x10]
+    ldp     x0, x1, [sp], #0x70
+    b       80b
+82: ldr     x6, [sp, #0x68]
     cmp     x6, #OOM_TRIES
     b.hs    33f
     add     x6, x6, #1
@@ -640,8 +693,12 @@ __wrap___libnx_exception_entry:
     ldp     x29, x30, [sp, #0x60]
     ldr     x5, [sp, #0x70]
     mov     sp, x5
-    cbnz    w6, 99f
-    mov     w0, #0
+    cbz     w6, 88f
+    mov     w5, #RC_ASIDE
+    cmp     w6, w5
+    b.eq    80b
+    b       99f
+88: mov     w0, #0
     svc     #0x28                   /* ReturnFromException(0): resume */
     brk     #0
 97: and     x2, x2, #0xffffffffffff0000
@@ -664,7 +721,16 @@ __wrap___libnx_exception_entry:
     mov     w6, #RC_NOMEM
     cmp     w0, w6
     b.ne    95f
-94: ldr     x6, [sp, #0x68]
+94: aside_or 87f
+    ldp     x9, x10, [sp, #0x10]    /* the SVC return cleared x8..x17 */
+    ldp     x11, x12, [sp, #0x20]
+    ldp     x13, x14, [sp, #0x30]
+    ldp     x15, x16, [sp, #0x40]
+    ldr     x17, [sp, #0x50]
+    ldp     x0, x1, [sp, #0x00]
+    add     sp, sp, #0x70
+    b       80b
+87: ldr     x6, [sp, #0x68]
     cmp     x6, #OOM_TRIES
     b.hs    95f
     add     x6, x6, #1
@@ -797,7 +863,8 @@ __wrap___libnx_exception_entry:
 99: b       __real___libnx_exception_entry
     .size   __wrap___libnx_exception_entry, . - __wrap___libnx_exception_entry
 
-    /* A pinned thread, out of its exception: x0 is its slot. x9..x18 go to
+    /* A pinned thread, or one that waits for memory (80 above), out of its
+       exception: x0 is its slot. x9..x18 go to
        the slot (x0..x8, lr and sp are there already; C keeps x19..x29) and
        every SIMD register to the slot's own stack, before the first SVC: the
        thread may stand in the middle of a memcpy, and its stack may be small.
@@ -845,7 +912,8 @@ o2n_unpin_tramp:
     mrs     x11, fpcr
     stp     x10, x11, [sp, #0x00]
     stp     x0, x9, [sp, #0x10]
-    svc     #0x36                   /* SynchronizePreemptionState: unpinned */
+    svc     #0x36                   /* SynchronizePreemptionState: unpinned (nothing to do for
+                                       one that was not) */
     ldp     x2, x1, [sp, #0x10]
     ldr     x0, [x2, #0xb8]
     bl      o2n_pack_section_fault  /* (address, slot number) */
@@ -885,6 +953,12 @@ g_o2n_unpin_stacks:
     .global g_o2n_unpin_count
     .balign 8
 g_o2n_unpin_count:
+    .space  8
+    .global g_o2n_aside_count
+g_o2n_aside_count:                  /* faults that waited outside the exception */
+    .space  8
+    .global g_o2n_aside_here
+g_o2n_aside_here:                   /* 1: this exception found no slot for that */
     .space  8
     .section .text.o2n_commit_entry, "ax", %progbits
 

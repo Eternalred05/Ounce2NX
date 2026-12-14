@@ -34,6 +34,7 @@ How to read it:
 | [EVT135-154](#evt135-154-flicker-black-blocks-and-white-streaks) | Flicker, black blocks, white streaks | White streaks gone (EVT153), copies in order (EVT141) |
 | [EVT155-162](#evt155-162-mesh-speed-and-memory) | Mesh speed, GPU memory | Faster mesh draws; memory that holds up |
 | [EVT163-167](#evt163-167-whole-picture-on-battery) | Whole picture, on battery | **Playable rooms at 20 to 24 fps on battery**, no black blink |
+| [EVT168](#evt168-long-frames-and-the-warp) | Long frames, the warp, cheaper frames | Not tested yet |
 
 ## EVT1-51: boot and memory
 
@@ -1645,3 +1646,67 @@ For memory:
 - A texture flickers now and then.
 
 <p><img src="../../docs/zelda-evt/evt167.jpg" width="480" alt="EVT167"><br><em>On battery, handheld: no black blink any more, in any of 4461 frames. 40 to 50 ms a frame in the rooms. The warp with the ocarina gets to its loading screen and runs out of memory there.</em></p>
+
+## EVT168: long frames and the warp
+
+2026-12-14.
+
+### EVT168 (12-14)
+
+**Change.** Six parts, each written and then checked by a second pair of
+eyes, and the six together once more.
+
+The single frames of 0.2 to 0.8 s:
+- They are not GPU work. The graphics queue stands at an event that the
+  game's CPU sets: 551.6 of 593.9 ms in EVT167's frame 3215. Meanwhile a
+  worker thread packs the picture of an autosave, with two JPEG encodes of
+  about 0.8 s each. A thread census that EVT166 took in such a frame shows
+  exactly that worker running.
+- The runtime made it worse twice. After a wait for the graphics thread it
+  gave a game thread the priority it ran at, which can be one lent by
+  another thread, so low workers climbed to the level of the frame's own
+  jobs. And the picture, 8.4 MiB read byte by byte, was not cached for the
+  CPU.
+- `caller_priority = own` and `gpu_readback_cached = on` undo both. New log
+  lines name the busiest game threads of a long frame and what each queue
+  waited for.
+
+The warp with the ocarina:
+- Packed memory is also written to a file on the SD card while the game
+  plays (`memory_pack_card = 512`; the idea is WhiteCoreWebUI's). When a new
+  scene takes the memory, the copies in RAM go at once: some 350 MiB of them
+  in EVT167's state before the warp.
+- While free memory falls fast, packing goes on without rests
+  (`memory_pack_burst = on`).
+- A thread that finds no memory waits up to 30 s for some
+  (`memory_oom_wait = 30`), outside the exception, so it holds up no other
+  thread. In EVT167 the thread that could have freed memory stood behind
+  such a wait for 22 s. The loading screen may take longer.
+- The runtime's own heap (80 MiB) was full of small holes by then: 1483
+  tables for shaders that read memory by address could not be made, and the
+  draws that need them were left out. Such blocks now come from the GPU's
+  arena when the heap has no room.
+
+The cost of a normal frame:
+- `gpu_mesh_batch = alternate`: the compute steps of a run of mesh draws go
+  together: all tasks, one wait, all mesh workgroups, one wait. Alone, each
+  draw makes the GPU go idle three or four times, about 21 us even when it
+  draws nothing.
+- `gpu_probe_every = 4`: the pass that drew some 220 draws into a 128x128
+  target, 6.6 ms of a 55 ms frame, is the game's environment map (the scene
+  around the camera again, for reflections and ambient light). It now draws
+  one face in 4 frames, so this light follows in about 1.2 s, not 0.4.
+- `gpu_fog_grid = alternate`: the fog's three-dimensional textures are
+  filled at 70% of the game's cells each way, a third of them in all. The
+  passes without any draw that took 2 to 5 ms seem to be this work of the
+  compute queue, taking its turn on the GPU.
+- 266 pixel shaders in the fix pack have their instructions in a better
+  order, so less time goes to waiting for results. A model gives 1 to 1.7 ms
+  in the colour pass.
+- `gpu_black_watch` is off: the blink it was made for is gone.
+
+For the log: `gpu_queue_times = on` (who has the GPU in a timed frame),
+`gpu_draw_timing = on` (one frame in 150 timed draw by draw) and
+`gpu_light_cap = count` (how many lights a pixel loops over).
+
+**Result.** Not tested on the console yet.

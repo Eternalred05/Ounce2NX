@@ -596,11 +596,17 @@ typedef struct {
        (does-global-store: uam sets it for buffer and image stores and
        atomics; nvn_dk.c sh_attrs). gpu_cond_wait stores. */
     uint8_t stores;
+    /* gpu_light_cap (nvn_dk.c sh_light): a pixel shader with the light loop:
+       the uniform buffer slot its limit is in, + 1 (0: no such loop). */
+    uint8_t light;
     /* gpu_mesh_indexed (nvn_dk.c mesh_vsi): a mesh shader's indexed
        pass-through vertex shader (O2N_PACK_MESH_VSI_XOR), looked up at its
        first draw with the setting on: 0 not yet, 1 found (vsi), 2 not in the
        pack. */
     uint8_t vsi_state;
+    /* gpu_mesh_batch (nvn_dk.c mb_tight): a task shader in the profile's
+       gpu_mesh_batch_tasks: 0 not looked up yet, 1 not listed, 2 listed. */
+    uint8_t mb_tight;
     void *vsi;
     NvnC2Tex c2tex[]; /* nc2tex of them, allocated with the shader */
 } NvnShader;

@@ -53,13 +53,15 @@ bool o2n_pack_lazy_on(void);
 bool o2n_pack_own_init(void);
 
 /* The exception entry: restores the packed chunk at chunk. 0 when it reads
-   its data again (or was restored meanwhile), not 0 if it could not be. */
+   its data again (or was restored meanwhile), O2N_COMMIT_ASIDE if that takes a
+   wait outside the exception, or why it could not be. */
 uint32_t o2n_pack_fault(uint64_t chunk);
 uint32_t o2n_pack_own_fault(uint64_t chunk);
 /* o2n_unpin_tramp (commit_asm.s): brings in the memory at far that a thread
    touched inside a preemption-free section of the SDK, whose exceptions the
-   entry cannot serve (the thread is pinned in them). Outside the exception,
-   on the stack of the thread's slot. */
+   entry cannot serve (the thread is pinned in them), or that found no memory
+   or lies packed on the SD card (o2n/commit.h oom_aside). Outside the
+   exception, on the stack of the thread's slot. */
 void o2n_pack_section_fault(uint64_t far, uint32_t slot);
 /* Restores every packed chunk [addr, addr + size) touches. 0, or the first
    failure's result. Any thread. */
@@ -81,8 +83,34 @@ int o2n_pack_prepare(uint64_t chunk, uint64_t *hash);
 /* With the game paused: if the chunk still hashes to hash, packs it (marks,
    unmaps). True if it is packed now. Otherwise its prepared data is freed. */
 bool o2n_pack_commit(uint64_t chunk, uint64_t hash);
+/* Around such a pause, from before the first thread is paused: holds the pack
+   lock, so no paused thread does. False (nothing to end) without
+   memory_pack_card. */
+bool o2n_pack_batch_begin(void);
+void o2n_pack_batch_end(void);
 /* Frees a prepared chunk's data that was not committed. */
 void o2n_pack_cancel(uint64_t chunk);
+/* memory_pack_burst (src/runtime/reclaim.c pack_burst): while on, a chunk is cold
+   after O2N_PACK_BURST_SECONDS, and one that came back may be packed again
+   sooner, one given up for good too (not one that does not compress, nor
+   one that came back inside a preemption-free section).
+   o2n_pack_seen: whether an earlier read of the chunk is that old, so the next
+   one may pack it. Supervisor. */
+#define O2N_PACK_BURST_SECONDS 2u /* of whole seconds: 1 to 2 s */
+void o2n_pack_set_burst(bool on);
+bool o2n_pack_seen(uint64_t chunk);
+
+/* The store's copy on the SD card (o2n/packcard.h). write: one run of pages
+   that are not on it yet, at most O2N_PACK_CARD_RUN; in steady play full pages
+   that took nothing for a while, with urgent any settled one. The bytes
+   written, 0 if there was nothing to write or it failed. drop: unmaps pages
+   that are on it, want bytes if there are that many: the bytes. Supervisor;
+   drop also the graphics service. */
+#define O2N_PACK_CARD_RUN (512u << 10)
+bool o2n_pack_card_on(void);
+uint64_t o2n_pack_card_write(bool urgent);
+uint64_t o2n_pack_card_drop(uint64_t want);
+
 /* Maps the store's empty pages again up to their count (o2n/packstore.h), at
    a stage's start and in each pause once it has unmapped its chunks: nobody
    can take that memory first then. */
