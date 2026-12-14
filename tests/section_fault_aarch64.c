@@ -2037,7 +2037,12 @@ static void stress(double secs, bool sections)
 /* ---- locks: the SDK's busy mutex (taken with the count set, as its code has
    it), in chunks that get packed, by threads that come to one lock together
    after it went cold. Each lock guards a count in a chunk of its own. A lock
-   taken twice, or a write that a restore covers, makes the sums wrong. */
+   taken twice, or a write that a restore covers, makes the sums wrong.
+   Two locks at once only in a thread that has its core to itself: one that
+   spins for the second has its count set all the time, so once an interrupt
+   pins it, it keeps its core for good if the lock's owner is a thread of that
+   core. Here those two run side by side; on a console the owner is pinned when
+   it is interrupted in its section, and the other one does not run. */
 
 #define LOCKERS 5
 #define NLOCK 12
@@ -2070,6 +2075,16 @@ static void busy_unlock(_Atomic uint32_t *l)
     section_out();
 }
 
+static bool alone_on_core(uint32_t id)
+{
+    for (uint32_t i = 0; i < LOCKERS; i++) {
+        if (i != id && g_t[i].core == g_t[id].core) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void *locker(void *arg)
 {
     const uint32_t id = (uint32_t)(uintptr_t)arg;
@@ -2087,7 +2102,8 @@ static void *locker(void *arg)
         seen = r;
         const uint32_t k = (uint32_t)(r * 7) % NLOCK, o = (k + 5) % NLOCK;
         _Atomic uint32_t *l = lock_of(k), *l2 = lock_of(o);
-        const bool two = k < o && rnd(&s) % 3 == 0; /* in order: they never wait for each other */
+        /* In order: they never wait for each other. */
+        const bool two = k < o && rnd(&s) % 3 == 0 && alone_on_core(id);
         busy_lock(l);
         if (two) {
             busy_lock(l2);
