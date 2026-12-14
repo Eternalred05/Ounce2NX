@@ -1625,6 +1625,11 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
              "shader keys (%u at most)",
              O2N_GAME_INFO_NAME, gi->mesh_batch_bad_line, O2N_MESH_BATCH_TASKS_MAX);
     }
+    if (gi->mesh_hidden_bad_line) {
+        FAIL("%s line %u: gpu_mesh_hidden must be off, on or alternate, gpu_mesh_hidden_shaders "
+             "16-digit shader keys (%u at most)",
+             O2N_GAME_INFO_NAME, gi->mesh_hidden_bad_line, O2N_MESH_HIDDEN_MAX);
+    }
     if (gi->cached_pools_bad_line) {
         FAIL("%s line %u: gpu_cached_pools must be uncached or cached", O2N_GAME_INFO_NAME,
              gi->cached_pools_bad_line);
@@ -2430,6 +2435,14 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                  O2N_GAME_INFO_NAME, gi->mesh_batch == O2N_MESH_BATCH_ON ? "" : ", in turns",
                  gi->mesh_batch == O2N_MESH_BATCH_ON ? "on" : "alternate", gi->mesh_batch_ntasks,
                  gi->mesh_task_args ? "" : "; task-fed ones run alone without gpu_mesh_task_args");
+    }
+    o2n_nvn_set_mesh_hidden(gi->mesh_hidden, gi->mesh_hidden_keys, gi->mesh_hidden_n);
+    if (gi->mesh_hidden != O2N_MESH_HIDDEN_OFF) {
+        O2N_INFO("%s: %u mesh shaders leave out the light of vertices that no pixel shows, in draws "
+                 "that test for equal depth%s (gpu_mesh_hidden %s)",
+                 O2N_GAME_INFO_NAME, gi->mesh_hidden_n,
+                 gi->mesh_hidden == O2N_MESH_HIDDEN_ON ? "" : ", in turns",
+                 gi->mesh_hidden == O2N_MESH_HIDDEN_ON ? "on" : "alternate");
     }
     o2n_nvn_set_light_cap(gi->light_cap, gi->light_cap_alternate != 0);
     if (gi->light_cap == O2N_LIGHT_CAP_COUNT) {

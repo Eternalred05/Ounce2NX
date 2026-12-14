@@ -37,6 +37,7 @@
 #include "o2n/gate.h"
 #include "o2n/livesize.h"
 #include "o2n/pgate.h"
+#include "o2n/staledesc.h"
 #include "o2n/util.h"
 
 NvnState g_nvn;
@@ -2976,6 +2977,38 @@ static bool nvnMemoryPoolInitialize(NvnPool *p, const NvnPoolBuilder *b)
     return true;
 }
 
+/* The memory pool of the texture at each descriptor (o2n/staledesc.h). */
+static O2nStaleDesc g_stale;
+
+static void stale_put(void *ctx, uint32_t tp_slot, uint8_t *desc)
+{
+    (void)ctx;
+    o2n_memcpy(desc, &g_nvn_dummy_tex, 32);
+    if (g_nvn.pools[tp_slot - 1].flags & NVN_POOL_CPU_CACHED) {
+        dcache_flush(desc, 32);
+    }
+}
+
+/* Memory pool p goes: the descriptors of textures in it become the
+   placeholder, before its GPU mapping is taken away. */
+static void stale_descs(const NvnPool *p)
+{
+    if (!g_nvn_dummy_ok) {
+        return;
+    }
+    uint32_t n = o2n_sd_mem_gone(&g_stale, p->slot, stale_put, NULL);
+    if (!n) {
+        return;
+    }
+    __atomic_fetch_add(&g_nvn_desc_gen, 1, __ATOMIC_RELEASE);
+    static uint32_t logged;
+    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 32) {
+        O2N_INFO("NVN: memory pool %u was finalized with %u texture descriptor(s) still registered "
+                 "in it: a placeholder takes their place, as a draw may still sample them",
+                 p->slot, n);
+    }
+}
+
 static void nvnMemoryPoolFinalize(NvnPool *p)
 {
     FIRST("nvnMemoryPoolFinalize");
@@ -2983,6 +3016,7 @@ static void nvnMemoryPoolFinalize(NvnPool *p)
     if (!h) {
         return;
     }
+    stale_descs(p);
     rb_pool_gone(p->slot, h->serial);
     /* Also with mapped virtual pool pages anywhere: this pool's may be among
        them, and they must be unmapped before the game frees its memory. The
@@ -4006,6 +4040,9 @@ static bool nvnTexturePoolInitialize(NvnDescPool *tp, const NvnPool *p, int64_t 
 
 static void nvnTexturePoolFinalize(NvnDescPool *tp)
 {
+    if (tp->magic == NVN_DPOOL_MAGIC && tp->pool) {
+        o2n_sd_texpool_gone(&g_stale, tp->pool->slot, tp->off);
+    }
     tp->magic = 0;
 }
 
@@ -4082,6 +4119,11 @@ static void register_tex(const NvnDescPool *tp, int id, const NvnTex *t, const N
         ONCE("NVN: texture registration %d outside its pool, or of an uninitialized texture",
              id);
         return;
+    }
+    const NvnPoolHost *dh = pool_host(tp->pool);
+    if (dh) {
+        o2n_sd_note(&g_stale, tp->pool->slot, dh->serial, tp->off, tp->pool->mem + tp->off,
+                    (uint32_t)id, t->pool && pool_host(t->pool) ? t->pool->slot : 0);
     }
     DkImageView view;
     if (!o2n_nvn_view(t->slot, v, &view)) {

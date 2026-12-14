@@ -2978,6 +2978,7 @@ static uint32_t g_gpu_sms, g_gpu_warps; /* SMs and warps per SM (0: not known ye
 DkImageDescriptor g_nvn_dummy_tex;
 DkSamplerDescriptor g_nvn_dummy_samp;
 bool g_nvn_dummy_ok;
+uint32_t g_nvn_desc_gen;
 
 static void make_dummies(void)
 {
@@ -7483,6 +7484,7 @@ static uint32_t queue_init(uint32_t slot, uint32_t flags, uint32_t game_cmd)
 
 static void bw_forget(void);
 static void mb_fini(const NvnQueueHost *q);
+static void mh_fini(const NvnQueueHost *q);
 static uint32_t queue_fini(uint32_t slot)
 {
     NvnQueueHost *q = &g_nvn.queues[slot - 1];
@@ -7514,6 +7516,7 @@ static uint32_t queue_fini(uint32_t slot)
     r->nspill = 0;
     r->spilling = false;
     mb_fini(q);
+    mh_fini(q);
     if (q->mesh_mem) {
         dkMemBlockDestroy(q->mesh_mem);
         q->mesh_mem = NULL;
@@ -9757,11 +9760,17 @@ static void bind_program(NvnQueueHost *q, const RecProgram *r)
  * each mesh workgroup reads its task's payload back. */
 #include "meshfix_csh_dksh.h"
 
-/* A queue's mesh outputs, made at its first mesh draw. One draw gets half of
-   it. Up to EVT175 it was 8 MiB, and in the Lost Woods plants that launch up
-   to 993 mesh workgroups had room for 496: the rest was not drawn. */
-#define MESH_RING (24u << 20)
-#define MESH_IND_GROUPS 2048u  /* the most workgroups of one indirect draw */
+/* A queue's mesh outputs, made at its first mesh draw. A direct draw gets half
+   of it at a time, an indirect one all but its tasks' payloads (mesh_cap). Up
+   to EVT175 it was 8 MiB, and in the Lost Woods plants that launch up to 993
+   mesh workgroups had room for 496: the rest was not drawn. EVT176's 24 MiB
+   and half the ring for an indirect draw were not enough either: the Sacred
+   Forest Meadow's leaves (mesh fed302d791a4ba43, 13568 bytes a workgroup)
+   launched up to 1947 with room for 927. Their depth draw has smaller
+   vertices and drew them all, so the colour pass (equal depth) left those
+   leaves at the sky's colour: they seemed to glow. */
+#define MESH_RING (40u << 20)
+#define MESH_IND_GROUPS 3072u  /* the most workgroups of one indirect draw */
 #define MESH_PAR 0x100u        /* a draw's parameter block, in the compute ring */
 #define MESH_SB_PARAM 13u      /* tools/shaders/o2n_mesh.py SB_PARAM, SB_VTX, SB_IDX */
 #define MESH_SB_VTX 14u
@@ -10800,6 +10809,26 @@ static bool mesh_ring_made(NvnQueueHost *q)
                  MESH_RING >> 20);
     }
     return true;
+}
+
+/* The mesh workgroups one draw has room for: vper and iper bytes of vertices
+   and indices each. An indirect draw (ind) runs once, so what its tasks
+   launch past its room is never drawn: it gets the whole ring, less the
+   payloads of its tasks (t_payload bytes each, 0 without a task shader), the
+   map of 8 bytes a mesh workgroup and the pieces' rounding. */
+static uint32_t mesh_cap(uint32_t vper, uint32_t iper, uint32_t t_payload, bool ind, bool gpu_n)
+{
+    uint32_t cap;
+    if (ind) {
+        uint32_t pay = MESH_TASK_MAX * t_payload;
+        if (pay > MESH_RING / 4u) {
+            pay = MESH_RING / 4u;
+        }
+        cap = (MESH_RING - pay - 0x400u) / (vper + iper + 8u);
+    } else {
+        cap = (MESH_RING / 2u) / (vper + iper);
+    }
+    return gpu_n && cap > MESH_IND_GROUPS ? MESH_IND_GROUPS : cap;
 }
 
 static bool mesh_take(NvnQueueHost *q, uint32_t size, DkGpuAddr *at)
@@ -11916,14 +11945,221 @@ static bool mb_tight(NvnShader *ts)
     return ts->mb_tight == 2;
 }
 
+/* gpu_mesh_hidden (o2n/config.h): the mode, whether it is on now (alternate
+   switches it in fp_window_log), and the profile's gpu_mesh_hidden_shaders. */
+static uint32_t g_mh_mode;
+static bool g_mh_on;
+static uint64_t g_mh_keys[O2N_MESH_HIDDEN_MAX];
+static uint32_t g_mh_nkeys;
+#define MH_AT 16u /* tools/shaders/o2n_hidden.py HIDDEN_AT: its words in a draw's parameters */
+#define MH_WORDS 12u
+#define MH_ON 0x4C454146u          /* o2n_hidden.py HIDDEN_ON */
+#define MH_BYTES (1280u * 720u * 4u) /* the largest depth buffer copied */
+/* Each queue's linear copy of the depth buffer its listed draws test against:
+   w by h texels, pitch texels a row; fresh while nothing can have changed the
+   depth since (mh_record). */
+typedef struct {
+    DkMemBlock mem;
+    uint32_t w, h, pitch;
+    bool failed, fresh;
+} MhDepth;
+static MhDepth g_mh[NVN_MAX_QUEUES];
+/* Since the last frame pacing summary: listed draws that asked for it and
+   depth copies, and those that could not: their depth or stencil state, their
+   depth target or viewport. */
+static uint64_t g_mh_draws, g_mh_copies, g_mh_state, g_mh_target;
+
+void o2n_nvn_set_mesh_hidden(uint32_t mode, const uint64_t *keys, uint32_t n)
+{
+    g_mh_mode = mode;
+    g_mh_on = mode != O2N_MESH_HIDDEN_OFF;
+    g_mh_nkeys = n < O2N_MESH_HIDDEN_MAX ? n : O2N_MESH_HIDDEN_MAX;
+    memcpy(g_mh_keys, keys, g_mh_nkeys * sizeof(g_mh_keys[0]));
+}
+
+static void mh_fini(const NvnQueueHost *q)
+{
+    MhDepth *d = &g_mh[q - g_nvn.queues];
+    if (d->mem) {
+        dkMemBlockDestroy(d->mem);
+    }
+    memset(d, 0, sizeof(*d));
+}
+
+/* Before each record is replayed, with a copy of the depth that is fresh:
+   what may write the depth buffer, or bind another, ends that. */
+static void mh_record(MhDepth *d, uint32_t op, const void *pl)
+{
+    switch (op) {
+    case OP_RENDER_TARGETS:
+    case OP_CLEAR_DS:
+    case OP_CLEAR_TEX:
+    case OP_COPY_B2T:
+    case OP_COPY_T2T:
+    case OP_COPY_BUF:
+    case OP_CLEAR_BUF:
+    case OP_RESOLVE:
+    case OP_DISPATCH:
+    case OP_DISPATCH_INDIRECT:
+        d->fresh = false;
+        break;
+    case OP_DEPTH_STENCIL: {
+        DkDepthStencilState s;
+        memcpy(&s, ((const RecWords *)pl)->words, 8);
+        if (s.depthTestEnable && s.depthWriteEnable) {
+            d->fresh = false;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* Whether the pixels of a draw that fail the depth test leave no trace, and
+   only those with the depth buffer's own value pass. */
+static bool mh_state(const NvnReplayState *rs)
+{
+    const DkDepthStencilState *s = &rs->ds;
+    if (!rs->have_ds || !s->depthTestEnable || s->depthWriteEnable ||
+        s->depthCompareOp != DkCompareOp_Equal || g_depth_lequal || rs->rast.depthBiasEnableMask ||
+        rs->rast.fillRectangleEnable) {
+        return false;
+    }
+    return !s->stencilTestEnable ||
+           (s->stencilFrontFailOp == DkStencilOp_Keep && s->stencilBackFailOp == DkStencilOp_Keep &&
+            s->stencilFrontDepthFailOp == DkStencilOp_Keep &&
+            s->stencilBackDepthFailOp == DkStencilOp_Keep);
+}
+
+/* A mesh draw with shader ms: when it is listed and its draw allows it, the
+   depth buffer's copy is made where it is not fresh, and w gets the shader's
+   MH_WORDS parameter words. The copy stands in the queue's own buffer, ahead
+   of the steps of a batch opened after it. */
+static bool mh_draw(NvnQueueHost *q, NvnShader *ms, uint32_t *w)
+{
+    if (!g_mh_on) {
+        return false;
+    }
+    if (!ms->mh_listed) {
+        ms->mh_listed = 1;
+        for (uint32_t i = 0; i < g_mh_nkeys; i++) {
+            if (g_mh_keys[i] == ms->key) {
+                ms->mh_listed = 2;
+            }
+        }
+    }
+    if (ms->mh_listed != 2) {
+        return false;
+    }
+    const NvnReplayState *rs = &q->rs;
+    if (!mh_state(rs)) {
+        g_mh_state++;
+        return false;
+    }
+    MhDepth *d = &g_mh[q - g_nvn.queues];
+    const RecTarget *rt = &rs->last_rt.depth;
+    const DkViewport *vp = &rs->vp[0];
+    const NvnTexHost *t = rs->have_rt && rt->tex ? nvn_tex_host(rt->tex) : NULL;
+    const O2nNvnFormat *nf = t && t->ok && !t->buffer ? o2n_nvn_format(t->format) : NULL;
+    DkImageView v;
+    if (d->failed || !nf || nf->image != DkImageFormat_ZF32 || t->samples > 1 ||
+        t->gen != rs->last_rt_gen[0] || !(vp->x >= 0) || !(vp->y >= 0) || !(vp->width > 0) ||
+        !(vp->height > 0) || !(vp->x + vp->width <= 16384) || !(vp->y + vp->height <= 16384) ||
+        !target_view(rt, &v)) {
+        g_mh_target++;
+        return false;
+    }
+    uint32_t lw = t->width >> v.mipLevelOffset, lh = t->height >> v.mipLevelOffset;
+    lw = lw ? lw : 1u;
+    lh = lh ? lh : 1u;
+    uint32_t vw = (uint32_t)(vp->x + vp->width), vh = (uint32_t)(vp->y + vp->height);
+    vw += (float)vw < vp->x + vp->width; /* a pixel it covers in part */
+    vh += (float)vh < vp->y + vp->height;
+    vw = vw < lw ? vw : lw;
+    vh = vh < lh ? vh : lh;
+    if (!d->fresh || vw > d->w || vh > d->h) {
+        const uint32_t pitch = (vw + 63u) & ~63u; /* texels: 256 bytes */
+        if ((uint64_t)pitch * vh * 4u > MH_BYTES) {
+            g_mh_target++;
+            return false;
+        }
+        if (!d->mem) {
+            DkMemBlockMaker mm;
+            dkMemBlockMakerDefaults(&mm, g_nvn.dev, MH_BYTES);
+            mm.flags = DkMemBlockFlags_GpuCached;
+            d->mem = memblock_create(&mm);
+            if (!d->mem) {
+                d->failed = true;
+                O2N_ERR("NVN: no memory for a copy of the depth buffer: hidden vertices get their "
+                        "light too (gpu_mesh_hidden)");
+                return false;
+            }
+        }
+        mb_close(q, MB_WHY_COPY); /* the copy goes before the next batch's steps */
+        const DkImageRect r = {0, 0, v.layerOffset, vw, vh, 1};
+        const DkCopyBuf b = {dkMemBlockGetGpuAddr(d->mem), pitch * 4u, 0}; /* bytes a row */
+        dkCmdBufBarrier(q->cb, DkBarrier_Full, 0);
+        ce_sync(q, true);
+        dkCmdBufCopyImageToBuffer(q->cb, &v, &r, &b, 0);
+        ce_sync(q, false);
+        shader_inval(q->cb, DkBarrier_Full, 0);
+        rcw_clear((uint32_t)(q - g_nvn.queues));
+        d->w = vw;
+        d->h = vh;
+        d->pitch = pitch;
+        d->fresh = true;
+        if (!g_mh_copies++) {
+            static bool logged;
+            if (!logged) {
+                logged = true;
+                O2N_INFO("NVN: gpu_mesh_hidden: the depth buffer (texture %u, %ux%u) is copied for "
+                         "mesh shader %016lx and others, from present %lu on",
+                         rt->tex, vw, vh, (unsigned long)ms->key, (unsigned long)g_presents_seen);
+            }
+        }
+    }
+    /* deko3d's viewport transform (dkCmdBufSetViewports). */
+    const bool gl_y = g_nvn.origin == NVN_ORIGIN_LOWER_LEFT;
+    const bool gl_z = g_nvn.depth == NVN_DEPTH_NEAR_IS_MINUS_W;
+    const float hw = 0.5f * vp->width, hh = 0.5f * vp->height, dr = vp->far - vp->near;
+    const float f[6] = {hw, vp->x + hw, gl_y ? hh : -hh, vp->y + hh, gl_z ? 0.5f * dr : dr,
+                        gl_z ? 0.5f * (vp->near + vp->far) : vp->near};
+    const DkGpuAddr a = dkMemBlockGetGpuAddr(d->mem);
+    w[0] = MH_ON;
+    w[1] = (uint32_t)a;
+    w[2] = (uint32_t)(a >> 32);
+    w[3] = d->pitch;
+    w[4] = vw;
+    w[5] = vh;
+    memcpy(&w[6], f, sizeof(f));
+    g_mh_draws++;
+    return true;
+}
+
+static void mh_window_log(uint64_t frames)
+{
+    if (!frames || (!g_mh_draws && !g_mh_state && !g_mh_target)) {
+        return;
+    }
+    O2N_INFO("frame pacing: gpu_mesh_hidden %s%s: %lu mesh draws tested their vertices against %lu "
+             "copies of the depth buffer; %lu could not for their depth or stencil state, %lu for "
+             "their target or viewport",
+             g_mh_mode == O2N_MESH_HIDDEN_ALTERNATE ? "alternate, now " : "", g_mh_on ? "on" : "off",
+             (unsigned long)g_mh_draws, (unsigned long)g_mh_copies, (unsigned long)g_mh_state,
+             (unsigned long)g_mh_target);
+    g_mh_draws = g_mh_copies = g_mh_state = g_mh_target = 0;
+}
+
 /* Records mesh draw r in the open batch, opening one where it is needed;
    the number of its tasks (or mesh workgroups) that went there, fewer than
    it has (0 too) when the rest has to go alone. cap: the mesh workgroups
    half the ring holds; nt: the most tasks at once; pools: the game's own
-   texture and sampler pools were bound before this draw. */
+   texture and sampler pools were bound before this draw; hidden: mh_draw's
+   words, or NULL. */
 static uint32_t mb_draw(NvnQueueHost *q, const RecMeshDraw *r, NvnProgHost *p, NvnShader *ts,
                         NvnShader *ms, NvnShader *vs, NvnShader *ps, bool indexed, uint32_t cap,
-                        uint32_t nt, bool pools)
+                        uint32_t nt, bool pools, const uint32_t *hidden)
 {
     NvnReplayState *rs = &q->rs;
     const uint32_t qi = (uint32_t)(q - g_nvn.queues);
@@ -12002,7 +12238,7 @@ static uint32_t mb_draw(NvnQueueHost *q, const RecMeshDraw *r, NvnProgHost *p, N
         const DkGpuAddr tb = out + osz;
         DkCmdBuf mc = mb_buf(q, MB_MESH);
         /* The parameter blocks (o2n_mesh.py; mesh_draw has the same). */
-        uint32_t w[15] = {ts ? 0u : r->first + done, pv, ts ? n : cap, ts ? 0u : n};
+        uint32_t w[MH_AT + MH_WORDS] = {ts ? 0u : r->first + done, pv, ts ? n : cap, ts ? 0u : n};
         w[7] = indexed ? 1u : 0u;
         w[13] = tpw;
         w[14] = tn;
@@ -12010,7 +12246,10 @@ static uint32_t mb_draw(NvnQueueHost *q, const RecMeshDraw *r, NvnProgHost *p, N
             w[4] = w[5] = w[6] = 1u;
             w[9] = 1u;
         }
-        const DkGpuAddr par = mesh_params(mc, w, 15);
+        if (hidden) {
+            memcpy(&w[MH_AT], hidden, MH_WORDS * 4u);
+        }
+        const DkGpuAddr par = mesh_params(mc, w, MH_AT + MH_WORDS);
         DkBufExtents bpar = {par, MESH_PAR}, bvtx = {out, n * vper}, bidx = {out + vsz, n * iper};
         DkBufExtents bpay = {tb, tn * tpw * 4u}, bmap = {tb + psz, n * 8u};
         const uint32_t td = tt_take();
@@ -12327,10 +12566,7 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
         return;
     }
     uint32_t vper = mv * nw * 4u, iper = pv * 4u;
-    uint32_t cap = (MESH_RING / 2u) / (vper + iper);
-    if (gpu_n && cap > MESH_IND_GROUPS) {
-        cap = MESH_IND_GROUPS;
-    }
+    const uint32_t cap = mesh_cap(vper, iper, ts ? p->mi.t_payload : 0u, r->ind != 0, gpu_n);
     if (!cap) {
         mesh_skip(q, p, "one workgroup's outputs do not fit the ring");
         return;
@@ -12350,14 +12586,16 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
     if (ts) {
         nt = cap / p->mi.t_threads;
         if (r->ind) {
-            const uint32_t room = (MESH_RING / 4u) / p->mi.t_payload;
-            nt = room > nt ? room : nt;
+            /* Never past the payloads' room: mesh_cap gave the rest away. */
+            nt = (MESH_RING / 4u) / p->mi.t_payload;
         }
         nt = nt < 1u ? 1u : nt > MESH_TASK_MAX ? MESH_TASK_MAX : nt;
     }
     const bool pools = rs->tex_pool[0] && rs->samp_pool[0];
     draw_pools(q, cb, rs);
-    uint32_t done = mb_draw(q, r, p, ts, ms, vs, ps, vsi != NULL, cap, nt, pools);
+    uint32_t hw[MH_WORDS];
+    const uint32_t *hidden = mh_draw(q, ms, hw) ? hw : NULL;
+    uint32_t done = mb_draw(q, r, p, ts, ms, vs, ps, vsi != NULL, cap, nt, pools, hidden);
     const uint32_t total = r->ind ? 1u : r->count;
     uint32_t td = TT_SLOTS;
     if (done < total) {
@@ -12390,7 +12628,10 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
             ents += LIST_ENTS_DISPATCH;
         }
         list_ents(q, ents);
-        uint32_t w[15] = {gpu_n ? 0u : r->first + done, pv, cap, n};
+        uint32_t w[MH_AT + MH_WORDS] = {gpu_n ? 0u : r->first + done, pv, cap, n};
+        if (hidden) {
+            memcpy(&w[MH_AT], hidden, MH_WORDS * 4u);
+        }
         w[13] = tpw;
         w[14] = nt;
         /* gpu_mesh_indexed: unused triangles as ones of no area (o2n_mesh.py). */
@@ -12404,7 +12645,7 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
             w[8] = 0u;
             w[9] = 1u;
         }
-        DkGpuAddr par = mesh_params(cb, w, 15);
+        DkGpuAddr par = mesh_params(cb, w, MH_AT + MH_WORDS);
         uint32_t vsz = (n * vper + 0xFFu) & ~0xFFu;
         /* The outputs and the task shader's payloads and map are one piece
            of the ring. Taken apart, the outputs could end the ring and the
@@ -21501,6 +21742,9 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
     if (g_mb_cur) {
         mb_record(q, op, pl); /* gpu_mesh_batch: whether the open batch ends here */
     }
+    if (g_mh[q - g_nvn.queues].fresh) {
+        mh_record(&g_mh[q - g_nvn.queues], op, pl); /* gpu_mesh_hidden: its depth copy */
+    }
     DkCmdBuf cb = q->cb;
     /* EVT125: copies wait for the work before them, and the work after
        them waits for the copies. deko3d sends texture and buffer copies to
@@ -22639,6 +22883,14 @@ static uint32_t submit(uint32_t slot, uint32_t n, const uint64_t *handles, uint3
     o2n_nvn_nocpu_sweep();
     ring_begin(q);
     bc_clear(slot - 1);
+    const uint32_t dgen = __atomic_load_n(&g_nvn_desc_gen, __ATOMIC_ACQUIRE);
+    if (q->desc_gen != dgen) {
+        /* Placeholders went over descriptors whose textures' memory is gone
+           (nvn.c stale_descs): no header the GPU keeps may outlive them. */
+        q->desc_gen = dgen;
+        dkCmdBufBarrier(q->cb, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    }
+    g_mh[slot - 1].fresh = false; /* other queues may have run since */
     cs_submit_edge();
     ck_reset(q);
     tc_sync(q->cb, &q->rs);
@@ -26921,6 +27173,7 @@ static void fp_window_log(void)
         g_mcond_draws = g_mcond_seen = g_mcond_go = 0;
     }
     mb_window_log(n);
+    mh_window_log(n);
     if (g_vpw.frames) {
         O2N_INFO("frame pacing: scene size (each frame's viewport with the most draws on render "
                  "targets with colour and depth, at least 320 wide) in %u frames: smallest %ux%u, largest %ux%u, last %ux%u",
@@ -27301,6 +27554,9 @@ static void fp_window_log(void)
 #define ALT_FLIP() ((windows & ((1u << alt++) - 1u)) == 0)
     if (g_mesh_batch_mode == O2N_MESH_BATCH_ALTERNATE && ALT_FLIP()) {
         g_mesh_batch = !g_mesh_batch;
+    }
+    if (g_mh_mode == O2N_MESH_HIDDEN_ALTERNATE && ALT_FLIP()) {
+        g_mh_on = !g_mh_on;
     }
     if (g_barrier_l2_mode == O2N_BARRIER_L2_ALTERNATE && ALT_FLIP()) {
         g_barrier_l2 = !g_barrier_l2;

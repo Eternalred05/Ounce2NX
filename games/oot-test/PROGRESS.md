@@ -2036,4 +2036,41 @@ packs stay EVT172's.
   the constants, light probes and addresses the leaves' shaders read in that
   frame. The log gets the first vertices of the foliage, with their light.
 
+**Result.** One run of 3,153 frames, handheld, in the Sacred Forest Meadow. The
+game closed on the way out. It did not get to the Spirit Temple, so the shorter
+wait between frames is not measured there yet.
+
+| Sacred Forest Meadow | ms a frame | GPU, ms |
+|---|---|---|
+| On battery (GPU at 614 MHz) | 93 to 126 | 93 to 126 |
+| Mostly on the charger (922 MHz) | 83 | 82.5 |
+
+- The close was a GPU page fault. The game gave back the memory of the scene's
+  static shadow map, but its texture pool still named that texture, and a draw
+  read it. EVT172 closed at a warp for the same reason.
+- The glowing leaves are holes. The meadow's densest plants launch up to 1947
+  mesh workgroups in one draw, and the room was for 927. The depth pass draws the
+  same plants with smaller vertices and had room for all. The colour pass draws
+  only where the depth is equal, so where its leaves were missing the bright sky
+  stayed, and the bloom made it glow.
+- Six mesh shaders that light the plants took 44 of the 82 ms on the charger. They
+  work out the light of every leaf, with some 70 memory reads a thread. Most
+  leaves stand behind others.
+
+<p><img src="../../docs/zelda-evt/evt176.jpg" width="640" alt="EVT176"><br><em>On battery, handheld: the Sacred Forest Meadow. Left, the colour pass with the sky in place of leaves; right, the finished picture. From the game's own small log pictures.</em></p>
+
+### EVT177 (12-14)
+
+**Change.** For the meadow: the missing leaves, the crash and the light of hidden
+leaves. The card gets a new fix pack, with six mesh shaders rebuilt.
+- The room for the outputs of mesh shaders goes from 24 to 40 MiB. A draw whose
+  size the GPU decides gets nearly all of it, not half: 2300 workgroups or more
+  of the densest plants.
+- When the game gives back the memory of a texture that its texture pool still
+  names, the entry becomes a small placeholder texture.
+- The six shaders look at the depth the pass before wrote (`gpu_mesh_hidden`).
+  Where no pixel can show a leaf, they leave out its light. The picture should
+  stay the same: on a PC the old and new shaders gave the same vertices, and no
+  triangle with a visible pixel was left out.
+
 **Result.** Not tested yet.

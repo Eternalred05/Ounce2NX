@@ -6,8 +6,8 @@ screenshots, is in [PROGRESS.md](PROGRESS.md).
 
 ## Where it stands
 
-Latest tested build: **EVT175** (`0.1.125-evt175`, 2026-12-14):
-[what it changes and what came out](PROGRESS.md#evt175-12-14). Rows marked
+Latest tested build: **EVT176** (`0.1.126-evt176`, 2026-12-14):
+[what it changes and what came out](PROGRESS.md#evt176-12-14). Rows marked
 with another build were last measured in that one.
 
 | What | State |
@@ -15,15 +15,16 @@ with another build were last measured in that one.
 | Boot, title, movies, HD Rumble | Works |
 | New save and existing save | Works |
 | Menus | Works, with the right picture |
-| Picture in play | In the temples whole and clean: no black blink in 4461 frames (EVT167). A texture flickers now and then. In the Sacred Forest Meadow every leaf glows (EVT175) |
+| Picture in play | In the temples whole and clean: no black blink in 4461 frames (EVT167). A texture flickers now and then. In the Sacred Forest Meadow many leaves are missing and the sky glows through (EVT176). EVT177 has a fix, not tested yet |
 | Rooms of the Spirit Temple, on battery | 40 to 50 ms a frame, 20 to 24 fps (EVT167) |
 | Entrance hall of the Spirit Temple, on battery | 61 ms a frame, about 16 fps (EVT167) |
 | Most of the play, on battery | 35 to 43 ms a frame, about 24 to 28 fps (EVT171) |
-| The slowest places so far, on battery | 64 to 86 ms a frame, mostly mesh draws. The Sacred Forest Meadow: 79 ms, and 107 while it arrives (EVT175) |
+| The slowest places so far, on battery | 64 to 86 ms a frame, mostly mesh draws. The Sacred Forest Meadow: 93 to 126 ms (EVT176), 79 with fewer leaves drawn (EVT175) |
 | Spirit Temple, on the charger (GPU at 922 MHz) | 35 to 45 ms a frame, 22 to 28 fps |
 | Temple of Time, on the charger | 57 ms a frame on average, with stops of 0.4 to 2.6 s (EVT174). EVT175 has a fix, but has not been there yet |
 | Long play through several scenes | Works: 14,280 frames with at least 102 MiB free (EVT174), 8400 before that (EVT173) |
 | Doors between rooms | Work |
+| Leaving the Sacred Forest Meadow | The game closed (EVT176). EVT177 has a fix, not tested yet |
 | Warp with the ocarina | Works (EVT173 to EVT175). Not tried right after starting the game |
 | Single slow frames | The two with a save picture took 115 and 123 ms in EVT169 (0.2 to 0.8 s before). More saves have to confirm it |
 
@@ -42,12 +43,13 @@ play is smooth.
 - Speed: the GPU is the limit in play. 30 fps needs some 8 ms less a frame in
   the Spirit Temple on battery. The pixel shaders of the colour pass, the
   compute effects and the GPU's idle time between two frames come next. EVT176
-  shortens that time, not tested yet.
+  shortens that time, not measured there yet.
+- Speed in the Sacred Forest Meadow: the light of the plants. EVT177 leaves out
+  that of hidden leaves.
 - Stops in the Temple of Time: the runtime wrote packed memory to the SD card
   the game reads from. EVT175 no longer does that in play.
 - Loading in play: new shaders, textures and memory blocks hold the graphics
   service.
-- The leaves that glow in the Sacred Forest Meadow.
 - The texture that flickers.
 
 ## How it runs on a Switch 1

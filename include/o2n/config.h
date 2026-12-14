@@ -684,6 +684,24 @@ typedef struct {
     uint32_t mesh_batch_ntasks;
     uint64_t mesh_batch_tasks[O2N_MESH_BATCH_TASKS_MAX];
     uint32_t mesh_batch_bad_line;
+    /* gpu_mesh_hidden = off | on | alternate (off, EVT177): the mesh shaders
+       of gpu_mesh_hidden_shaders = <key> ... (more lines add to it,
+       O2N_MESH_HIDDEN_MAX at most) work out their attributes only for
+       vertices of triangles that may pass the depth test, in draws that test
+       for equal depth and write none (O2N_MESH_HIDDEN_*). They read a copy of
+       the depth buffer made at their pass's first such draw. Needs a pack
+       whose shaders were built with tools/shaders/o2n_meshbuild.py
+       --skip-hidden: others ignore it. alternate switches with every frame
+       pacing summary. An invalid line sets mesh_hidden_bad_line; the boot
+       refuses. */
+#define O2N_MESH_HIDDEN_OFF 0u
+#define O2N_MESH_HIDDEN_ON 1u
+#define O2N_MESH_HIDDEN_ALTERNATE 2u
+#define O2N_MESH_HIDDEN_MAX 32u
+    uint32_t mesh_hidden;
+    uint32_t mesh_hidden_n;
+    uint64_t mesh_hidden_keys[O2N_MESH_HIDDEN_MAX];
+    uint32_t mesh_hidden_bad_line;
     /* game_mode = console | handheld (console, EVT166): what am's
        GetOperationMode and GetPerformanceMode answer the game. handheld:
        always handheld, also when docked, so the game keeps its lighter
