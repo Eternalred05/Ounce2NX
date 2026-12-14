@@ -812,6 +812,11 @@ typedef struct {
        exception (o2n/commit.h oom_aside); 0: 2 s, in it, as before. An invalid
        line of the three sets memory_warp_bad_line; the boot refuses. */
     uint32_t memory_pack_card_mib;
+    /* memory_pack_card_below = <MiB>, 0 or 96..1024 (0, EVT175): in play that file
+       is written only while less than that is free; a scene that loads goes by
+       the old limits (o2n/cardwhen.h). 0: ahead of need, at any time. An
+       invalid line sets memory_warp_bad_line. */
+    uint32_t memory_pack_card_below_mib;
     uint32_t memory_pack_burst;
     uint32_t memory_oom_wait_s;
     uint32_t memory_warp_bad_line;

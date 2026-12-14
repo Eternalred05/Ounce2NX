@@ -34,7 +34,7 @@ How to read it:
 | [EVT135-154](#evt135-154-flicker-black-blocks-and-white-streaks) | Flicker, black blocks, white streaks | White streaks gone (EVT153), copies in order (EVT141) |
 | [EVT155-162](#evt155-162-mesh-speed-and-memory) | Mesh speed, GPU memory | Faster mesh draws; memory that holds up |
 | [EVT163-167](#evt163-167-whole-picture-on-battery) | Whole picture, on battery | **Playable rooms at 20 to 24 fps on battery**, no black blink |
-| [EVT168-174](#evt168-long-frames-and-the-warp) | Long frames, speed, the warp and memory | 24 to 28 fps in most of the play on battery (EVT171); memory holds through several scenes and the warp works (EVT173) |
+| [EVT168-175](#evt168-long-frames-and-the-warp) | Long frames, speed, the warp and memory | 24 to 28 fps in most of the play on battery (EVT171); memory holds through several scenes and the warp works (EVT173) |
 
 ## EVT1-51: boot and memory
 
@@ -1954,5 +1954,41 @@ Speed, in ms a frame, with the time the GPU worked:
 - The velocity of the low mist is made in one frame of four, no longer in every
   other one (`gpu_flow_half = quarter`). It takes some 4.5 ms in the frame that
   makes it, so about 1 ms a frame on average. The mist may move more slowly.
+
+**Result.** One run of some 14,280 frames, all of it on the charger (GPU at 922
+MHz), in handheld mode: the Temple of Time, a warp with the ocarina, the Desert
+Colossus and the Spirit Temple. Nothing closed or broke, and at least 102 MiB
+stayed free. The places are read off the order of the loads in the log.
+
+| Place | ms a frame | GPU, ms |
+|---|---|---|
+| Temple of Time, while it loads | 54 to 64 | 24 to 40 |
+| Temple of Time, loaded | 57 on average, 38 to 40 without its 12 longest frames | 34 |
+| Warp, then Desert Colossus | 50 to 51 | 20 to 35 |
+| Spirit Temple | 40 to 45 | 28 to 30 |
+| The last 7800 frames, in one place | 35 to 37 | 25 to 27 |
+
+- The Temple of Time felt much slower than the rest. Its textures are not the
+  cause: in the list of the largest kinds, every texture of the game itself is
+  at 256 pixels or less, but for the menus' pictures.
+- The long frames come from the runtime's own writes to the SD card
+  (`memory_pack_card`, since EVT168). By then it had written 234 MiB in 37 s,
+  and a single write took up to 3.6 s. The game reads its files, its shaders
+  and the memory packed there from the same card, so frames of 0.4 to 2.6 s
+  waited while the GPU had nothing to do.
+- With less than 256 MiB free the runtime wrote as fast as the card took it, to
+  get back to 384. In the Temple of Time 164 to 278 MiB were free.
+- In the last place the GPU stands idle for some 9 ms between two frames.
+  Without that gap it would run at 30 fps on the charger.
+
+### EVT175 (12-14)
+
+**Change.** The SD card is left alone in play. The shader packs stay EVT172's.
+- In play, packed memory is written to the card only while less than 160 MiB is
+  free (`memory_pack_card_below = 160`), and only up to 224. While a scene
+  loads, or when a request finds no memory, it goes as before, for the warp.
+- The packed memory that stays in RAM takes up to some 200 MiB more. So the
+  game is told of a budget of 1856 MiB, not 2048, and should stay at some 1728.
+  A scene it left may have to load again sooner.
 
 **Result.** Not tested yet.

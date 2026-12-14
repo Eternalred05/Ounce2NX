@@ -1533,6 +1533,8 @@ def ini_text(profile):
                            "MiB free below which packing goes on between the passes, 0 for never"),
                           ("memory_pack_card", 1024,
                            "MiB of a file on the SD card for packed memory, 0 for none"),
+                          ("memory_pack_card_below", 1024,
+                           "MiB free below which that file is written in play, 0 for always"),
                           ("memory_oom_wait", 120,
                            "Seconds a thread waits for memory, 0 for 2 in the exception"),
                           ("memory_game_budget_mib", 16384,

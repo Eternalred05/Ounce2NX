@@ -1464,6 +1464,12 @@ bool o2n_game_info_load(O2nGameInfo *gi, const char *path)
             } else if (!gi->memory_warp_bad_line) {
                 gi->memory_warp_bad_line = lineno;
             }
+        } else if (strcmp(key, "memory_pack_card_below") == 0) {
+            if (parse_u64(val, &u) && u <= 1024 && (!u || u >= 96)) {
+                gi->memory_pack_card_below_mib = (uint32_t)u;
+            } else if (!gi->memory_warp_bad_line) {
+                gi->memory_warp_bad_line = lineno;
+            }
         } else if (strcmp(key, "memory_game_budget_mib") == 0) {
             if (parse_u64(val, &u) && u <= 16384 && (!u || u >= 512)) {
                 gi->memory_budget_mib = (uint32_t)u;

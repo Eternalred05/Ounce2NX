@@ -1651,7 +1651,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     }
     if (gi->memory_warp_bad_line) {
         FAIL("%s line %u: memory_pack_card must be MiB, 0 or 64 to 1024, memory_pack_burst on or "
-             "off, memory_oom_wait seconds, 0 to 120",
+             "off, memory_oom_wait seconds, 0 to 120, memory_pack_card_below MiB, 0 or 96 to 1024",
              O2N_GAME_INFO_NAME, gi->memory_warp_bad_line);
     }
     if (gi->memory_budget_bad_line) {
@@ -2708,6 +2708,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         const uint32_t oom_wait_s = died ? 0 : gi->memory_oom_wait_s;
         o2n_packcard_set(card_mib);
         o2n_reclaim_set_burst(gi->memory_pack_burst != 0);
+        o2n_reclaim_set_card_below(gi->memory_pack_card_below_mib);
         if (!o2n_commit_start((uint64_t)gi->lazy_heap_mib << 20, shift)) {
             O2N_ERR("lazy memory is not available; the game gets the real heap");
         } else {
@@ -2723,6 +2724,11 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                      g_o2n_commit.oom_aside
                          ? "a thread that finds no memory waits outside the exception"
                          : "a thread that finds no memory waits 2 s, in the exception");
+            O2N_INFO("%s: memory_pack_card_below %u MiB%s", O2N_GAME_INFO_NAME,
+                     gi->memory_pack_card_below_mib,
+                     gi->memory_pack_card_below_mib
+                         ? " (in play the card is written only with less free)"
+                         : " (the card is written ahead of need)");
             o2n_reclaim_own();
             o2n_pack_selftest(build);
         }
