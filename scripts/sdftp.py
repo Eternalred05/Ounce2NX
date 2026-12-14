@@ -1565,6 +1565,11 @@ def ini_text(profile):
         info += "# Whether the timed frames have GPU timestamps on every queue (o2n/config.h).\n"
         info += "gpu_queue_times = %s\n" % qt
         print("game.ini: gpu_queue_times = %s" % qt)
+    fh = read_on_off(profile, "gpu_flow_half")
+    if fh:
+        info += "# Whether the low mist's velocity is made in every other frame (o2n/config.h).\n"
+        info += "gpu_flow_half = %s\n" % fh
+        print("game.ini: gpu_flow_half = %s" % fh)
     bw = read_on_off(profile, "gpu_black_watch")
     if bw:
         info += "# Whether every frame is checked for black in nine places (o2n/config.h).\n"

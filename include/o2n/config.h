@@ -699,14 +699,18 @@ typedef struct {
        and the game's own in turns, with the frame pacing summaries
        (fog_grid_alternate). gpu_queue_times = off | on (off, EVT168): in the
        timed frames, GPU timestamps on every queue, for what fills each pass
-       and each queue's time (nvn_dk.c qt_log, o2n/queuetimes.h). An invalid
-       line of either sets queue_bad_line; the boot refuses. */
+       and each queue's time (nvn_dk.c qt_log, o2n/queuetimes.h).
+       gpu_flow_half = off | on (off, EVT171): the five passes that make the
+       velocity of Zelda's low mist run in every other frame (nvn_dk.c
+       flow_skip, o2n/flowhalf.h). An invalid line of any sets
+       queue_bad_line; the boot refuses. */
 #define O2N_FOG_GRID_MIN 50u
 #define O2N_FOG_GRID_MAX 90u
 #define O2N_FOG_GRID_ALTERNATE 70u
     uint32_t fog_grid;
     uint32_t fog_grid_alternate;
     uint32_t queue_times;
+    uint32_t flow_half;
     uint32_t queue_bad_line;
     /* gpu_draw_timing = off | on (off, EVT168): the Settings app's "Draw
        timing" from the game's own file. One frame in 150 gets a timestamp

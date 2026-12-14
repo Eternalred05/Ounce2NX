@@ -1184,6 +1184,11 @@ bool o2n_nvn_gb_out(uint64_t addr);
 /* The CPU address of a GPU address inside a pool that has a memory block, or
    NULL (nvn.c; any thread). */
 const uint8_t *o2n_nvn_gpu_to_cpu(uint64_t gpu, uint64_t size);
+/* The pool whose GPU memory holds gpu, or NULL; *known false: the index cannot
+   tell (any thread). And that pool's block over a range of it. */
+NvnPoolHost *o2n_nvn_gpu_pool(uint64_t gpu, bool *known);
+NvnRange *o2n_nvn_pool_win(const NvnPoolHost *h, uint64_t gpu, uint64_t size);
+/* As o2n_nvn_gpu_to_cpu, also in pools mapped in parts. */
 const uint8_t *o2n_nvn_gpu_to_cpu_any(uint64_t gpu, uint64_t size);
 /* The data finalized pools left (nvn_dk.c, o2n/giveback.h O2nGbKeep) and
    memory given back with its data (keyed shader code, and kept data a

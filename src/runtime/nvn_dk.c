@@ -61,6 +61,7 @@
 #include "o2n/texkeep.h"
 #include "o2n/util.h"
 #include "o2n/gmem_cache.h"
+#include "o2n/flowhalf.h"
 #include "o2n/foggrid.h"
 #include "o2n/queuetimes.h"
 
@@ -7263,7 +7264,13 @@ static bool ts_done(const TsPending *e)
    NULL. */
 static uint8_t *ts_cpu(uint64_t gpu)
 {
-    for (uint32_t i = 0, ptop = nvn_pools_top(); i < ptop; i++) {
+    bool known;
+    NvnPoolHost *o = o2n_nvn_gpu_pool(gpu, &known);
+    if (known && !o) {
+        return NULL;
+    }
+    const uint32_t at = known ? (uint32_t)(o - g_nvn.pools) : 0u;
+    for (uint32_t i = at, ptop = known ? at + 1u : nvn_pools_top(); i < ptop; i++) {
         NvnPoolHost *h = &g_nvn.pools[i];
         if (!h->used || !h->cpu || (h->flags & (NVN_POOL_CPU_NO_ACCESS | NVN_POOL_VIRTUAL))) {
             continue;
@@ -9376,6 +9383,13 @@ static bool g_lc_upd_full;
 static const volatile uint32_t *lc_cpu(uint64_t gpu, uint64_t size)
 {
     const uint8_t *c = gpu && !(gpu & 3) ? o2n_nvn_gpu_to_cpu_any(gpu, size) : NULL;
+    bool known;
+    const NvnPoolHost *o = c ? o2n_nvn_gpu_pool(gpu, &known) : NULL;
+    if (o) {
+        return (o->flags & (NVN_POOL_CPU_NO_ACCESS | NVN_POOL_VIRTUAL))
+                   ? NULL
+                   : (const volatile uint32_t *)c;
+    }
     for (uint32_t i = 0, ptop = nvn_pools_top(); c && i < ptop; i++) {
         const NvnPoolHost *h = &g_nvn.pools[i];
         if (h->used && h->cpu && c >= h->cpu && c < h->cpu + h->size) {
@@ -9410,7 +9424,7 @@ static void lc_lists(const NvnQueueHost *q, uint32_t slot, uint32_t limit)
                    nz = v[6];
     const uint64_t cells = (uint64_t)layer * nz, words = base + cells * step;
     if (!nx || !ny || !nz || nx > 256 || ny > 256 || nz > 256 || layer != nx * ny || !step ||
-        step > 16 || cells > 32768 || base > 1u << 24 || words * 4 > b[1]) {
+        step > 16 || cells > 131072 || base > 1u << 24 || words * 4 > b[1]) {
         O2N_INFO("frame pacing: light lists: a grid this does not read (%u x %u x %u, %u a layer, "
                  "entries of %u words from %u, lists from %u, buffer 0x%lx bytes)",
                  nx, ny, nz, layer, step, base, lists, (unsigned long)b[1]);
@@ -12883,11 +12897,18 @@ static const char *const k_op_name[OP_COUNT] = {
    the service thread builds). */
 static const uint8_t *cap_cpu(uint64_t gpu, uint64_t size)
 {
-    const uint8_t *p = o2n_nvn_gpu_to_cpu(gpu, size);
+    const uint8_t *p = o2n_nvn_gpu_to_cpu_any(gpu, size);
     if (p) {
         return p;
     }
-    for (uint32_t i = 0, ptop = nvn_pools_top(); i < ptop; i++) {
+    bool known;
+    const NvnPoolHost *o = o2n_nvn_gpu_pool(gpu, &known);
+    if (known && (!o || !o->cpu)) {
+        return 0;
+    }
+    /* A block a larger one replaced in the window index. */
+    const uint32_t at = known ? (uint32_t)(o - g_nvn.pools) : 0u;
+    for (uint32_t i = at, ptop = known ? at + 1u : nvn_pools_top(); i < ptop; i++) {
         const NvnPoolHost *h = &g_nvn.pools[i];
         if (!h->used) {
             continue;
@@ -16996,7 +17017,13 @@ static uint32_t rt_views(const RecRenderTargets *r, DkImageView cv[8], const DkI
    pool block or a window). Service thread only. */
 static bool gpu_block(uint64_t gpu, uint64_t size, DkMemBlock *mb, uint32_t *off)
 {
-    for (uint32_t i = 0, ptop = nvn_pools_top(); i < ptop; i++) {
+    bool known;
+    const NvnPoolHost *o = o2n_nvn_gpu_pool(gpu, &known);
+    if (known && !o) {
+        return false;
+    }
+    const uint32_t at = known ? (uint32_t)(o - g_nvn.pools) : 0u;
+    for (uint32_t i = at, ptop = known ? at + 1u : nvn_pools_top(); i < ptop; i++) {
         NvnPoolHost *h = &g_nvn.pools[i];
         if (!h->used) {
             continue;
@@ -20172,6 +20199,31 @@ static void fog_window_log(uint64_t n)
     g_fog_st.fills = g_fog_st.small = g_fog_st.differ = g_fog_st.binds = g_fog_st.changed = 0;
 }
 
+/* --- the low mist's velocity in every other frame (gpu_flow_half, EVT171) -------------
+ *
+ * o2n/flowhalf.h says which dispatches and when. In EVT170's timed frame the
+ * five took 4.8 ms of the 8.4 ms the mist's maps cost queue 2. What draws reads
+ * is the map of the mist, which the two dispatches after them make in every
+ * frame. The game's barriers and events between them stay. Service thread. */
+static bool g_flow_half;
+static O2nFlowHalf g_flow;
+
+void o2n_nvn_set_flow_half(bool on)
+{
+    g_flow_half = on;
+}
+
+static void flow_window_log(uint64_t n)
+{
+    if (!g_flow_half) {
+        return;
+    }
+    O2N_INFO("frame pacing: low mist: its velocity was due %lu times in %lu frames and left out "
+             "%lu times (gpu_flow_half)",
+             (unsigned long)g_flow.rounds, (unsigned long)n, (unsigned long)g_flow.left);
+    g_flow.rounds = g_flow.left = 0;
+}
+
 static void event_op(NvnQueueHost *q, const RecEvent *r)
 {
     DkMemBlock mb;
@@ -21966,6 +22018,10 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         }
         if (g_bisect_phase && cs && bisect_shader(cs)) {
             g_bisect_left_out++;
+            break;
+        }
+        if (g_flow_half && cs &&
+            o2n_flow_skip(&g_flow, cs->key, (uint32_t)(q - g_nvn.queues), g_presents_seen)) {
             break;
         }
         if (g_fog_percent && cs) {
@@ -26086,6 +26142,7 @@ static void fp_pass_log(uint64_t n)
                                                              : "on");
     bw_window_log(n);
     fog_window_log(n);
+    flow_window_log(n);
     lc_window_log(n);
     O2N_INFO("frame pacing: the runtime's shader cache invalidations %lu.%lu a frame, %lu.%lu of "
              "them without the instruction cache (gpu_data_invalidate %s, now %s)",

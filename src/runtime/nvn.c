@@ -871,10 +871,57 @@ const uint8_t *o2n_nvn_gpu_to_cpu(uint64_t gpu, uint64_t size)
     return 0;
 }
 
-/* As o2n_nvn_gpu_to_cpu, also through the windows of pools mapped in parts
-   (diagnostics: what the GPU reads at an address). */
+/* The pool whose GPU memory (its whole block, a partial one, a virtual pool's
+   range) holds gpu, from the index of the blocks the runtime gave; NULL when
+   none does. *known: false when the index cannot tell (o2n/spanset.h), and the
+   caller has to walk the pools. */
+NvnPoolHost *o2n_nvn_gpu_pool(uint64_t gpu, bool *known)
+{
+    uint32_t slot = 0;
+    const int r = o2n_spanset_find(&g_nvn_gpu_spans, gpu, &slot);
+    *known = r >= 0;
+    if (r < 0) {
+        __atomic_add_fetch(&g_nvn_addr_walks, 1, __ATOMIC_RELAXED);
+    }
+    NvnPoolHost *h = r == 1 && slot && slot <= NVN_MAX_POOLS ? &g_nvn.pools[slot - 1] : NULL;
+    return h && __atomic_load_n(&h->used, __ATOMIC_ACQUIRE) ? h : NULL;
+}
+
+/* The block of pool h that holds [gpu, gpu + size) and is the largest of its
+   window, NULL when none does. */
+NvnRange *o2n_nvn_pool_win(const NvnPoolHost *h, uint64_t gpu, uint64_t size)
+{
+    NvnRange **win = __atomic_load_n(&h->win, __ATOMIC_ACQUIRE);
+    for (uint32_t w = 0; win && w < h->nwin; w++) {
+        NvnRange *e = __atomic_load_n(&win[w], __ATOMIC_ACQUIRE);
+        if (e && gpu >= e->gpu && gpu - e->gpu + size <= e->hi - e->lo &&
+            e->lo + (gpu - e->gpu) + size <= h->size) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+/* As o2n_nvn_gpu_to_cpu, also through the windows of pools mapped in parts.
+   The index names the pool, so that only its own windows are looked at: the
+   walk over every pool and its windows (some 2000 and 7700 in Zelda) takes
+   about a millisecond. EVT168 to EVT170 did that walk for each look at the
+   fog's and the lights' buffers, some 18 ms of the service thread a frame. */
 const uint8_t *o2n_nvn_gpu_to_cpu_any(uint64_t gpu, uint64_t size)
 {
+    bool known;
+    const NvnPoolHost *o = o2n_nvn_gpu_pool(gpu, &known);
+    if (known) {
+        if (!o || !o->cpu) {
+            return NULL;
+        }
+        if (__atomic_load_n(&o->state, __ATOMIC_ACQUIRE) == 1 && gpu >= o->gpu &&
+            gpu - o->gpu + size <= o->size) {
+            return o->cpu + (gpu - o->gpu);
+        }
+        const NvnRange *e = o2n_nvn_pool_win(o, gpu, size);
+        return e ? o->cpu + e->lo + (gpu - e->gpu) : NULL;
+    }
     const uint8_t *c = o2n_nvn_gpu_to_cpu(gpu, size);
     for (uint32_t i = 0, ptop = nvn_pools_top(); !c && i < ptop; i++) {
         NvnPoolHost *h = &g_nvn.pools[i];

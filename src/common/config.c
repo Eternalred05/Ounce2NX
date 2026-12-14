@@ -1365,6 +1365,13 @@ bool o2n_game_info_load(O2nGameInfo *gi, const char *path)
             } else if (!gi->queue_bad_line) {
                 gi->queue_bad_line = lineno;
             }
+        } else if (strcmp(key, "gpu_flow_half") == 0) {
+            int i2 = lookup(val, k_onoff, 2);
+            if (i2 >= 0) {
+                gi->flow_half = (uint32_t)i2;
+            } else if (!gi->queue_bad_line) {
+                gi->queue_bad_line = lineno;
+            }
         } else if (strcmp(key, "gpu_draw_timing") == 0) {
             int i2 = lookup(val, k_onoff, 2);
             if (i2 >= 0) {

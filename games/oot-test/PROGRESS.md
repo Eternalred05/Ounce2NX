@@ -1816,4 +1816,37 @@ Also:
 The warp needed an estimated 250 to 380 MiB more than EVT169 had. Whether this
 is enough has to be seen on the console.
 
+**Result.** Tested on 2026-12-14, in handheld mode, with the GPU at 614 MHz.
+
+Play:
+- From frame 1390 to 4106 a frame took 43 to 46 ms (about 22 fps). The GPU was
+  busy for 32 to 38 ms of that. Other stretches took 47 to 69 ms.
+- The rest is ours. The thread that sends the game's drawing to the GPU took 23
+  to 28 ms a frame for it, where EVT167 took 5 to 7. The logs of the three
+  builds, compared by kind of command, show the cost only in the few kinds that
+  look at the fog's and the lights' buffers since EVT168. Each look searched
+  every memory pool, for about 1 ms, some 17 times a frame: an estimated 18 ms.
+
+The warp with the ocarina:
+- It crashed, after some minutes of play. Memory was at 0 MiB from frame 5434,
+  with more than 1.2 GiB packed, 480 MiB of it only on the card. Then a buffer
+  the GPU got no memory for was read at address 0x4000, and the GPU stopped.
+- The card took about 13 MiB a second, too little for the pace of the load.
+  Some 1.45 GiB lie in memory pools the GPU uses, which cannot be packed.
+- So a larger file is not the way. The warp must also work right after the game
+  starts, with nothing packed ahead. It needs less memory in use.
+
+### EVT171 (12-14)
+
+**Change.** Speed, with 30 fps on battery as the goal. The warp waits.
+- The search for a buffer's memory asks the index of GPU memory blocks first,
+  which names the pool, and looks only there. This also goes for the game's
+  events, conditions and timestamps.
+- The mist that lies over the ground is a map of 512x512 cells that the compute
+  queue moves every frame. It took 8.4 ms of a timed frame in EVT170, and 4.8 of
+  them went to the mist's velocity, which is never seen itself. That part runs
+  in every other frame now (`gpu_flow_half`). The visible map is still made in
+  every frame.
+- The log's count of lights reads the larger grids the game uses.
+
 **Result.** Not tested yet.
