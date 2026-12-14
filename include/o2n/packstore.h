@@ -242,6 +242,31 @@ static inline uint32_t o2n_pstore_alloc(O2nPackStore *s, uint32_t k)
     return o2n_pstore_map_page(s, p) ? o2n_pstore_take(s, p * O2N_PSTORE_UPP, k) : 0;
 }
 
+/* A whole page below limit, for a chunk that does not compress (EVT170): an empty
+   mapped one, else one mapped now. Its number * 128 + 1, or 0. */
+static inline uint32_t o2n_pstore_alloc_page(O2nPackStore *s, uint64_t limit)
+{
+    const uint64_t none = ~0ull;
+    uint64_t hole = none;
+    for (uint64_t p = 0; p < s->top && p < limit; p++) {
+        if (s->mapped[p] == O2N_PSTORE_RAM && !s->used[p]) {
+            return o2n_pstore_take(s, p * O2N_PSTORE_UPP, O2N_PSTORE_UPP);
+        }
+        hole = hole == none && !s->mapped[p] ? p : hole;
+    }
+    const uint64_t p = hole != none ? hole : s->top;
+    return p < limit && o2n_pstore_map_page(s, p)
+               ? o2n_pstore_take(s, p * O2N_PSTORE_UPP, O2N_PSTORE_UPP)
+               : 0;
+}
+
+/* Mapped pages with data that is not on the card: what is still to be written. */
+static inline uint64_t o2n_pstore_waiting(const O2nPackStore *s)
+{
+    const uint64_t n = (uint64_t)s->spare + s->both;
+    return s->pages > n ? s->pages - n : 0;
+}
+
 /* Frees what alloc gave for k units. */
 static inline void o2n_pstore_free(O2nPackStore *s, uint32_t ref, uint32_t k)
 {

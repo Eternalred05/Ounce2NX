@@ -130,9 +130,18 @@ static int whole(const O2nPackStore *s)
     return 0;
 }
 
+/* k = WHOLE: a page of its own, below g_limit. */
+#define WHOLE 0u
+static uint64_t g_limit = PAGES;
+
 static int put(O2nPackStore *s, uint32_t i, uint32_t k, uint8_t tag)
 {
-    uint32_t ref = o2n_pstore_alloc(s, k);
+    const bool own = k == WHOLE;
+    uint32_t ref = own ? o2n_pstore_alloc_page(s, g_limit) : o2n_pstore_alloc(s, k);
+    if (own) {
+        k = O2N_PSTORE_UPP;
+        g_bad += ref && ((ref - 1) % O2N_PSTORE_UPP || (ref - 1) / O2N_PSTORE_UPP >= g_limit);
+    }
     if (!ref) {
         return 0;
     }
@@ -174,6 +183,7 @@ static int card(void)
     g_s = &s;
     memset(g_slot, 0, sizeof(g_slot));
     const uint64_t limit = PAGES - 100; /* the file is shorter than the store */
+    g_limit = limit;
     uint64_t wfirst = 0, dropped = 0, from_card = 0, written = 0, opened = 0;
     uint32_t wn = 0, refused = 0;
     for (uint32_t n = 0; n < 200000; n++) {
@@ -192,7 +202,8 @@ static int card(void)
         } else {
             uint8_t before[PAGES];
             memcpy(before, s.mapped, PAGES);
-            if (put(&s, i, 1 + (uint32_t)rand() % 96, (uint8_t)(1 + rand() % 200))) {
+            const uint32_t k = rand() % 8 ? 1 + (uint32_t)rand() % 96 : WHOLE;
+            if (put(&s, i, k, (uint8_t)(1 + rand() % 200))) {
                 for (uint32_t u = 0; u < g_slot[i].k; u += g_slot[i].k > 1 ? g_slot[i].k - 1 : 1) {
                     const uint64_t p = (g_slot[i].ref - 1 + u) / O2N_PSTORE_UPP;
                     CHECK(before[p] == O2N_PSTORE_NONE || before[p] == O2N_PSTORE_RAM);
@@ -373,6 +384,45 @@ int main(void)
         if (whole(&s)) {
             return 1;
         }
+        drop(&s);
+    }
+
+    /* Chunks that do not compress take empty pages, then new ones up to the limit,
+       and only those not on the card yet count as waiting. */
+    {
+        O2nPackStore s = make(16, 4);
+        memset(g_slot, 0, sizeof(g_slot));
+        o2n_pstore_fill(&s);
+        CHECK(put(&s, 0, 10, 3) && s.spare == 3);
+        g_limit = 12;
+        uint32_t n = 1;
+        while (put(&s, n, WHOLE, (uint8_t)(n + 10))) {
+            n++;
+        }
+        CHECK(n == 12 && s.pages == 12 && !s.spare && o2n_pstore_waiting(&s) == 12);
+        const O2nPackWriteRule all = {0, 0, 0};
+        uint64_t first = 0;
+        g_card = malloc((size_t)PAGES * O2N_PSTORE_PAGE);
+        CHECK(o2n_pstore_write_begin(&s, 12, 8, &all, &first) == 8);
+        memcpy(g_card + first * O2N_PSTORE_PAGE, g_mem + first * O2N_PSTORE_PAGE,
+               8 * O2N_PSTORE_PAGE);
+        o2n_pstore_write_end(&s, first, 8, true);
+        CHECK(o2n_pstore_waiting(&s) == 4);
+        CHECK(o2n_pstore_drop(&s, 8, 0) == 8 && o2n_pstore_waiting(&s) == 4 && s.pages == 4);
+        g_s = &s;
+        for (uint32_t i = 0; i < n; i++) {
+            CHECK(same(i));
+        }
+        if (whole(&s)) {
+            return 1;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            take_out(&s, i);
+        }
+        CHECK(!s.units && !s.carded && !o2n_pstore_waiting(&s));
+        g_s = NULL;
+        g_limit = PAGES;
+        free(g_card);
         drop(&s);
     }
 

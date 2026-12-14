@@ -24,6 +24,11 @@
  * through the alias and unmaps the alias. Only between the map and the alias
  * (one SVC apart) could another thread read zeros there.
  *
+ * A chunk that does not compress (EVT170) is kept as it is, in a store page of
+ * its own, if the store has a file on the SD card (memory_pack_card): that wins
+ * nothing until the page is on the card, and the whole 64 KiB then. Up to
+ * EVT169 such chunks stayed in memory for good.
+ *
  * Chunks that come back are left out of later passes for a while (30 s,
  * doubling, and for good after the fifth time; at once for a chunk touched
  * inside a preemption-free section of the SDK, o2n_pack_section_fault).
@@ -94,6 +99,22 @@ bool o2n_pack_commit(uint64_t chunk, uint64_t hash);
    memory_pack_card. */
 bool o2n_pack_batch_begin(void);
 void o2n_pack_batch_end(void);
+/* True if the packed chunk at chunk lies in the store as it is: no memory won
+   until its page is on the card. */
+bool o2n_pack_is_raw(uint64_t chunk);
+/* Why the mapped chunk at chunk (outside every pool) is not packed now, for the
+   census of what stays in memory (reclaim.c). Takes no lock. */
+typedef enum {
+    O2N_PACK_WHY_NEW,      /* never read, or not since it came back */
+    O2N_PACK_WHY_WARM,     /* read lately: not cold yet, or it changes */
+    O2N_PACK_WHY_BACKOFF,  /* came back up to four times: later again */
+    O2N_PACK_WHY_GIVEN_UP, /* came back five times: in bursts only */
+    O2N_PACK_WHY_SECTION,  /* came back inside a preemption-free section */
+    O2N_PACK_WHY_REJECTED, /* does not compress, and the card had no room yet */
+    O2N_PACK_WHY_OTHER,    /* changed before its pause, not plain memory, ... */
+    O2N_PACK_WHY_N
+} O2nPackWhy;
+O2nPackWhy o2n_pack_why(uint64_t chunk);
 /* Frees a prepared chunk's data that was not committed. */
 void o2n_pack_cancel(uint64_t chunk);
 /* memory_pack_burst (src/runtime/reclaim.c pack_burst): while on, a chunk is cold
@@ -113,6 +134,11 @@ bool o2n_pack_seen(uint64_t chunk);
    that are on it, want bytes if there are that many: the bytes. Supervisor;
    drop also the graphics service. */
 #define O2N_PACK_CARD_RUN (512u << 10)
+/* While o2n_pack_card_hurry is on (a scene loads, or next to nothing is free):
+   longer writes, which cards take faster, not behind the game's reads. A read of
+   a packed chunk may wait behind one, so not while the game plays. */
+#define O2N_PACK_CARD_RUN_HURRY (2048u << 10)
+void o2n_pack_card_hurry(bool on);
 bool o2n_pack_card_on(void);
 uint64_t o2n_pack_card_write(bool urgent);
 uint64_t o2n_pack_card_drop(uint64_t want);

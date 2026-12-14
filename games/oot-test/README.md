@@ -98,7 +98,7 @@ The profile's keys, each with its reason, are in
   Use this fork's settings app: the released 0.1.2 does not know 256, and
   saved 512 over it in EVT163.
 - `memory = lazy`, `memory_pack = on` and `memory_pack_steady = 768`
-- `memory_pack_card = 512`: needs 512 MiB free on the SD card, for
+- `memory_pack_card = 1024`: needs 1 GiB free on the SD card, for
   `/switch/ounce2nx/memory-pack.bin`. With less, the file gets smaller, and
   below 64 MiB there is none.
 - `game_mode = handheld`: the game's docked settings are too heavy.

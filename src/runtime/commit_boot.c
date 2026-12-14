@@ -311,7 +311,7 @@ static void log_outside(const O2nCommit *c, bool final)
     uint64_t by[MEM_STATES] = {0}, other = 0, total = 0;
     uint64_t lazy_lo = c->base, lazy_hi = c->base + c->cap, addr = 0;
     MemoryInfo mi;
-    for (int guard = 0; guard < 8192; guard++) {
+    for (int guard = 0; guard < 65536; guard++) { /* 8192 left out 1 GiB in EVT169's warp */
         if (!query(addr, &mi) || !mi.size) {
             break;
         }

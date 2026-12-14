@@ -1786,3 +1786,34 @@ The warp with the ocarina:
 - The card gives room for what nobody reads. Here the game reads most of it
   again, so more waiting does not help: the warp needs more room, or less
   memory in use before it starts.
+
+### EVT170 (12-14)
+
+**Change.** More room for the warp. EVT169's log was read for what kept memory
+full at its end. It found three things that more waiting could not give back:
+- The file on the card was full at 512 MiB, so some 110 MiB of packed bytes
+  stayed in memory. The file is 1 GiB now.
+- A chunk that does not compress to 48 KiB or less was never packed, and was
+  tried again every five minutes: 4678 times in that run. These are an
+  estimated 100 to 290 MiB. They go to the card whole now, once they are cold,
+  and their memory comes back when little is free. An eighth of the file stays
+  free for chunks that do compress.
+- The card took 7.5 MiB a second, in writes of 512 KiB at a low priority. While
+  a scene loads, writes are up to 2 MiB now and go before the game's reads.
+  While the game plays they stay as they were, as a chunk that is needed again
+  may wait behind one.
+
+Also:
+- A census in the log says what stays in memory while little is free, and why:
+  in the GPU's pools, read lately, brought back too often, and so on. The line
+  on memory outside the lazy heap stopped after 8192 regions and left out about
+  1 GiB; it counts them all now.
+- The two switches EVT169 measured stay at their better setting: mesh draws in
+  batches, and the fog grid at 70%.
+- The self-test at boot also sends a chunk that does not compress to the card
+  and back.
+
+The warp needed an estimated 250 to 380 MiB more than EVT169 had. Whether this
+is enough has to be seen on the console.
+
+**Result.** Not tested yet.

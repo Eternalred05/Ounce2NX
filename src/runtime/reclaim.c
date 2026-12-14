@@ -947,6 +947,7 @@ static bool g_pack_paid;     /* PACK_WORTH or more, or all it was asked for */
 static u64 g_pack_stage_end; /* when it ended */
 static bool g_pack_yields;   /* a stage that ends once a map has failed (pack_steady) */
 static bool g_pack_seen_only; /* a stage over the chunks read before (pack_burst) */
+static bool g_pack_bursting;  /* pack_burst's stages */
 static struct {
     uint64_t addr, hash;
 } g_pack_cand[PACK_BATCH];
@@ -1120,7 +1121,9 @@ static bool pack_batch(uint32_t n, uint64_t *got)
                 continue;
             }
             done[i] = o2n_pack_commit(a, g_pack_cand[i].hash);
-            if (done[i]) {
+            /* In a burst what a map can have now counts: a chunk that does not
+               compress is worth its 64 KiB once it is on the card. */
+            if (done[i] && !(g_pack_bursting && o2n_pack_is_raw(a))) {
                 *got += 1ull << g_o2n_commit.shift;
             }
         }
@@ -1150,6 +1153,82 @@ static bool pack_batch(uint32_t n, uint64_t *got)
 }
 
 #define PACK_OWN_BELOW (1024ull << 20)
+
+/* What stays in memory, and why (EVT170): after EVT169's warp, with 0 MiB free,
+   the log said how much was packed but not what the rest was. While little is
+   free, after a stage (its spans are fresh), every CENSUS_EVERY_NS. Counts only:
+   nothing is read but the runtime's tables and QueryMemory. Under g_busy. */
+#define CENSUS_BELOW (256ull << 20)
+#define CENSUS_EVERY_NS (20000ull * 1000000ull)
+static u64 g_census_last;
+
+static void census_line(const char *what, const uint32_t *why, uint32_t pools, uint32_t other)
+{
+    O2N_INFO_LONG("memory census: %s, MiB in memory: %u in NVN pools; not packed: %u not read yet, "
+                  "%u warm, %u came back (later again), %u came back five times, %u inside a "
+                  "preemption-free section, %u do not compress, %u for another reason; %u no "
+                  "plain chunk",
+                  what, pools / 16, why[O2N_PACK_WHY_NEW] / 16, why[O2N_PACK_WHY_WARM] / 16,
+                  why[O2N_PACK_WHY_BACKOFF] / 16, why[O2N_PACK_WHY_GIVEN_UP] / 16,
+                  why[O2N_PACK_WHY_SECTION] / 16, why[O2N_PACK_WHY_REJECTED] / 16,
+                  why[O2N_PACK_WHY_OTHER] / 16, other / 16);
+}
+
+static void census(uint64_t total, bool own)
+{
+    const u64 t0 = armGetSystemTick();
+    if ((g_census_last && armTicksToNs(t0 - g_census_last) < CENSUS_EVERY_NS) ||
+        free_bytes() >= CENSUS_BELOW) {
+        return;
+    }
+    g_census_last = t0;
+    const O2nCommit *c = &g_o2n_commit;
+    uint32_t why[O2N_PACK_WHY_N] = {0}, pools = 0, other = 0;
+    for (uint64_t i = 0; i < total; i++) {
+        const uint64_t a = c->base + (i << c->shift);
+        if (!o2n_commit_mapped(c, a)) {
+            continue;
+        }
+        if (skipped(a)) {
+            pools++;
+        } else if (o2n_commit_has_holes(c, a)) {
+            other++;
+        } else {
+            why[o2n_pack_why(a)]++;
+        }
+    }
+    census_line("lazy heap", why, pools, other);
+    if (!own) {
+        return;
+    }
+    memset(why, 0, sizeof(why));
+    pools = other = 0;
+    for (uint64_t at = g_own_lo; at < g_own_hi;) {
+        MemoryInfo mi;
+        u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, at)) || mi.addr + mi.size <= at) {
+            break;
+        }
+        const uint64_t end = mi.addr + mi.size < g_own_hi ? mi.addr + mi.size : g_own_hi;
+        if (mi.type == 0x05) {
+            const bool plain = mi.perm == Perm_Rw && mi.attr == 0;
+            for (uint64_t a = (at + OWN_CHUNK - 1) & ~(OWN_CHUNK - 1); a + OWN_CHUNK <= end;
+                 a += OWN_CHUNK) {
+                if (in_spans(a, OWN_CHUNK)) {
+                    pools++;
+                } else if (!plain) {
+                    other++;
+                } else {
+                    why[o2n_pack_why(a)]++;
+                }
+            }
+        }
+        at = end;
+    }
+    census_line("the game's own memory", why, pools, other);
+    O2N_INFO("memory census: %lu MiB free; counted in %lu us", (unsigned long)(free_bytes() >> 20),
+             (unsigned long)(armTicksToNs(armGetSystemTick() - t0) / 1000ull));
+}
 
 static uint64_t pack_stage(uint64_t want, uint64_t gap_ns, bool low_prio, bool *stopped)
 {
@@ -1221,6 +1300,7 @@ static uint64_t pack_stage(uint64_t want, uint64_t gap_ns, bool low_prio, bool *
     }
     o2n_pack_log_stage(armTicksToNs(armGetSystemTick() - t0), scanned, g_pack_read, ready, got,
                        pauses, g_pack_full);
+    census(total, own_stage);
     g_pack_last_got = got;
     g_pack_paid = got >= PACK_WORTH || got >= want;
     g_pack_stage_end = armGetSystemTick();
@@ -1552,6 +1632,7 @@ static uint64_t card_tick(bool oom, uint64_t left)
         return 0;
     }
     const u64 t0 = armGetSystemTick();
+    o2n_pack_card_hurry(oom || g_burst || left < PACK_HURRY);
     if (!oom && left >= CARD_DROP_BELOW) {
         if (g_card_next && (int64_t)(t0 - g_card_next) < 0) {
             return 0;
@@ -1626,6 +1707,7 @@ static uint64_t pack_burst(bool oom, uint64_t left)
     __atomic_store_n(&g_pack_ask, 0, __ATOMIC_RELEASE); /* this is the packing it asked for */
     g_pack_early_last = now;
     o2n_pack_set_burst(true);
+    g_pack_bursting = true;
     uint64_t got = 0;
     const uint64_t want = PACK_BURST_TO - left;
     bool stopped = false;
@@ -1645,6 +1727,7 @@ static uint64_t pack_burst(bool oom, uint64_t left)
         }
     }
     g_pack_seen_only = false;
+    g_pack_bursting = false;
     o2n_pack_set_burst(false);
     g_stat.pack_bytes += got;
     g_stat.bytes += got;

@@ -177,9 +177,16 @@ uint64_t o2n_packcard_start(void)
     return (uint64_t)mib << 20;
 }
 
+static bool g_hurry;
+
+void o2n_packcard_hurry(bool on)
+{
+    g_hurry = on;
+}
+
 uint32_t o2n_packcard_write(uint64_t off, const void *from, uint32_t size)
 {
-    fsSetPriority(FsPriority_Low);
+    fsSetPriority(g_hurry ? FsPriority_Normal : FsPriority_Low);
     Result rc = fsFileWrite(&g_file, (s64)off, from, size, FsWriteOption_None);
     fsSetPriority(FsPriority_Normal);
     return rc;

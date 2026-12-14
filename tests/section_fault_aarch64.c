@@ -954,10 +954,14 @@ uint64_t o2n_packcard_start(void)
     }
     return g_card_size;
 }
+void o2n_packcard_hurry(bool on)
+{
+    (void)on;
+}
 uint32_t o2n_packcard_write(uint64_t off, const void *from, uint32_t size)
 {
     may_call(0x21);
-    static uint8_t was[1 << 20];
+    static uint8_t was[2 << 20];
     if (size > sizeof(was) || off + size > g_card_size || (off | size) % CH) {
         die("card write 0x%lx+0x%x", (unsigned long)off, size);
     }
@@ -1537,6 +1541,76 @@ static void to_card(uint64_t chunk)
     CHECK(o2n_pack_card_drop(1ull << 30));
 }
 
+/* A chunk that does not compress. */
+static uint64_t raw_word(uint64_t a)
+{
+    const uint64_t v = (a + 0x1234567) * 0x9e3779b97f4a7c15ull;
+    return v ^ v >> 29;
+}
+
+static void fill_raw(uint64_t chunk)
+{
+    for (uint64_t a = chunk; a < chunk + CH; a += 8) {
+        *(volatile uint64_t *)a = raw_word(a);
+    }
+}
+
+static bool good_raw(uint64_t chunk)
+{
+    for (uint64_t a = chunk; a < chunk + CH; a += 8) {
+        if (*(volatile uint64_t *)a != raw_word(a)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#ifndef O2N_TEST_NO_RAW
+/* Chunks that do not compress: whole in the store, in memory and on the card, in
+   the lazy heap and in the game's own memory; a discard and a cancel free them. */
+static void raw_unit(void)
+{
+    uint64_t lz, ow, st0, st1;
+    o2n_pack_bytes(&lz, &ow, &st0);
+    const uint64_t a = LAZY + 130 * CH, b = OWN + 30 * CH;
+    for (uint64_t i = 0; i < 6; i++) {
+        fill_raw(a + i * CH);
+        fill_raw(b + i * CH);
+        CHECK(pack_one(a + i * CH) && o2n_pack_is_raw(a + i * CH));
+        CHECK(pack_one(b + i * CH) && o2n_pack_is_raw(b + i * CH));
+    }
+    const uint64_t r0 = atomic_load(&g_creads);
+    CHECK(good_raw(a) && good_raw(b) && atomic_load(&g_creads) == r0); /* from memory */
+    o2n_pack_card_hurry(true);
+    nap(10000000);
+    while (o2n_pack_card_write(true)) {
+    }
+    o2n_pack_card_hurry(false);
+    CHECK(o2n_pack_card_drop(1ull << 30) >= 10 * CH);
+    for (uint64_t i = 1; i < 5; i++) {
+        CHECK(good_raw(a + i * CH) && good_raw(b + i * CH));
+        msg_check("a chunk that does not compress");
+    }
+    CHECK(atomic_load(&g_creads) == r0 + 8);
+    o2n_pack_discard(a + 5 * CH);
+    CHECK(*(volatile uint64_t *)(a + 5 * CH + 8) == 0);
+    in_section_regs(b + 5 * CH, "a chunk that does not compress, on the card");
+    uint64_t h;
+    const uint64_t c = LAZY + 140 * CH;
+    fill_raw(c);
+    (void)o2n_pack_prepare(c, &h);
+    nap(7000000);
+    CHECK(o2n_pack_prepare(c, &h) == 1 && !o2n_pack_is_raw(LAZY + 141 * CH));
+    *(volatile uint64_t *)c = 5;
+    CHECK(!o2n_pack_commit(c, h));
+    o2n_pack_cancel(c);
+    o2n_pack_bytes(&lz, &ow, &st1);
+    CHECK(*(volatile uint64_t *)(c + 8) == raw_word(c + 8) && !lz && !ow);
+    printf("card: chunks that do not compress came back whole (%lu KiB of store then, %lu before)\n",
+           (unsigned long)(st1 >> 10), (unsigned long)(st0 >> 10));
+}
+#endif
+
 static void card_unit(void)
 {
     const uint64_t many = 40;
@@ -1567,6 +1641,9 @@ static void card_unit(void)
         msg_check("card");
     }
     CHECK(atomic_load(&g_creads) >= r0 + many);
+#ifndef O2N_TEST_NO_RAW
+    raw_unit();
+#endif
 
     /* A touch, with every register; inside a section; own memory. */
     const uint64_t p = LAZY + 5 * CH, q = OWN + 9 * CH;
@@ -1773,10 +1850,56 @@ static uint32_t rnd(uint32_t *s)
     return *s;
 }
 
+/* Where writer id's word of chunk c is. */
+static uint64_t word_at(uint32_t c, uint32_t id)
+{
+    uint64_t a = (c < NCH ? LAZY + c * CH : OWN + (c - NCH) * CH) + id * 8 +
+                 (c * 4096ull + id * 640) % 0xf000;
+    a &= ~63ull;
+    return a + id * 8;
+}
+
+/* With a card one chunk in four does not compress: all its words but the writers'
+   hold noise, which must be there to the end. */
+static void noise(bool check)
+{
+#if !defined(O2N_TEST_NO_CARD) && !defined(O2N_TEST_NO_RAW)
+    if (!g_card_size) {
+        return;
+    }
+    for (uint32_t c = 1; c < 2 * NCH - 32; c += 4) {
+        if (c >= ZF0 && c < NCH) {
+            continue;
+        }
+        const uint64_t chunk = c < NCH ? LAZY + c * CH : OWN + (c - NCH) * CH;
+        for (uint64_t a = chunk; a < chunk + CH; a += 8) {
+            bool theirs = false;
+            for (uint32_t id = 0; id < WRITERS; id++) {
+                theirs |= a == word_at(c, id);
+            }
+            if (theirs) {
+                continue;
+            }
+            if (!check) {
+                *(volatile uint64_t *)a = raw_word(a);
+            } else if (*(volatile uint64_t *)a != raw_word(a)) {
+                die("a chunk that does not compress reads 0x%lx at 0x%lx",
+                    (unsigned long)*(volatile uint64_t *)a, (unsigned long)a);
+            }
+        }
+    }
+#else
+    (void)check;
+#endif
+}
+
 static void *writer(void *arg)
 {
     const uint32_t id = (uint32_t)(uintptr_t)arg;
     thread_in(&g_t[id]);
+    if (!id) {
+        noise(false);
+    }
     uint32_t s = 0x1234567u * (id + 1), base = 0;
     uint64_t *last = calloc(2 * NCH, 8);
     msg_fill();
@@ -1801,10 +1924,7 @@ static void *writer(void *arg)
                 c = h - 1;
             }
         }
-        uint64_t a = (c < NCH ? LAZY + c * CH : OWN + (c - NCH) * CH) + id * 8 +
-                     (c * 4096ull + id * 640) % 0xf000;
-        a &= ~63ull;
-        a += id * 8;
+        const uint64_t a = word_at(c, id);
         uint64_t v = *(volatile uint64_t *)a;
         if (v != last[c]) {
             die("writer %u: %s chunk %u at 0x%lx reads 0x%lx, not 0x%lx (%lu packs so far)", id,
@@ -1814,6 +1934,9 @@ static void *writer(void *arg)
         last[c] = n << 8 | id;
         *(volatile uint64_t *)a = last[c];
         atomic_fetch_add_explicit(&g_ops, 1, memory_order_relaxed);
+    }
+    if (!id) {
+        noise(true);
     }
     thread_out();
     return NULL;
@@ -2747,7 +2870,7 @@ static void self(const char *how, bool died)
     o2n_pack_bytes(&lz, &ow, &st);
     CHECK(!lz && !ow && !st && !g_o2n_aside_count && !g_o2n_unpin_count);
     CHECK(o2n_pack_card_on() == (good && card));
-    CHECK(!good || atomic_load(&g_creads) == (card ? 7 : 0));
+    CHECK(!good || atomic_load(&g_creads) == (card ? 8 : 0));
     CHECK(!off || !atomic_load(&g_cwrites));
 
     /* And the game: one of the same chunks, with the card only if all was well. */

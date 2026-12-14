@@ -20,6 +20,9 @@
  * There a chunk leaves the store as soon as it is written; here both copies
  * stay until memory is short.
  *
+ * A chunk that does not compress goes there too, whole (EVT170, o2n/pack.h): in
+ * the store alone it would win nothing.
+ *
  * The file (O2N_PACKCARD_PATH) holds game memory, and means nothing once the
  * game has stopped: its size is all that is kept from one run to the next.
  */
@@ -38,6 +41,9 @@ uint64_t o2n_packcard_start(void);
 /* The supervisor: size bytes at from to offset off, at a low priority among
    the card's users. 0, or fs's result. */
 uint32_t o2n_packcard_write(uint64_t off, const void *from, uint32_t size);
+/* The writes from here on go before the game's own reads of the card, not behind
+   them (memory is short: what they write is what the game waits for). */
+void o2n_packcard_hurry(bool on);
 /* One read of the file, on any thread, the exception entry's included: the
    request is built in the thread's message buffer, whose bytes the caller
    keeps (pack.c card_fetch). General registers only. */

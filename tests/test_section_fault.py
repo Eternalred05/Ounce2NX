@@ -32,11 +32,13 @@ def build(root, directory, change=None):
     no_card = not (root / 'include/o2n/packcard.h').exists()
     no_batch = 'o2n_pack_batch_begin' not in (root / 'include/o2n/pack.h').read_text()
     no_over = 'o2n_pack_section_over' not in (root / 'include/o2n/pack.h').read_text()
+    no_raw = 'o2n_pack_is_raw' not in (root / 'include/o2n/pack.h').read_text()
     selftest = root / 'src/runtime/packtest.c'
     subprocess.run([CC, *(['-DO2N_TEST_OLD'] if old else []),
                     *(['-DO2N_TEST_NO_CARD'] if no_card else []),
                     *(['-DO2N_TEST_NO_BATCH'] if no_batch else []),
                     *(['-DO2N_TEST_NO_OVER'] if no_over else []),
+                    *(['-DO2N_TEST_NO_RAW'] if no_raw else []),
                     *([str(selftest)] if selftest.exists() else ['-DO2N_TEST_NO_SELF']),
                     '-O2', '-g', '-Wall', '-static', '-pthread', '-fno-builtin-printf',
                     '-I', str(ROOT / 'tests/section_fault'), '-I', str(root / 'include'),

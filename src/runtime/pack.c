@@ -29,6 +29,7 @@
 #define BACKOFF_GIVE_UP 5
 #define REJECT_SECONDS 300u
 #define REJECTED 1u /* Slot.len with no blob: until is that of a chunk that does not compress */
+#define RAW 0xffffu /* Slot.len of a blob that is the chunk itself, 64 KiB (over MAX_PACKED) */
 
 uint64_t *g_o2n_pack_bits;
 uint64_t *g_o2n_pack_own_bits;
@@ -40,7 +41,7 @@ uint8_t g_o2n_pack_stack[16384] __attribute__((aligned(16)));
    it may be packed again and what an earlier read found. */
 typedef struct {
     uint32_t ref;    /* store unit + 1, or 0 */
-    uint16_t len;    /* compressed bytes; with no blob 0 or REJECTED */
+    uint16_t len;    /* compressed bytes, or RAW; with no blob 0 or REJECTED */
     uint8_t backn;   /* times it came back */
     uint8_t packn;   /* times it was packed (crash notes) */
     uint32_t until;  /* not packed again before this (seconds) */
@@ -78,7 +79,8 @@ static struct {
     /* memory_pack_card. */
     uint64_t card_writes, card_wrote, card_write_ticks, card_write_max, card_write_failed,
         card_drops, card_dropped, card_drop_failed, card_reads, card_read_bytes, card_read_ticks,
-        card_read_max, card_bad, card_lost, no_room;
+        card_read_max, card_bad, card_lost, no_room, card_fast_wrote, card_fast_ticks;
+    uint64_t raws, raw_now, raw_later; /* chunks that do not compress, kept whole */
     uint32_t card_write_rc, card_read_rc;
 } g_st;
 
@@ -226,6 +228,26 @@ static inline const uint8_t *blob(uint32_t ref)
 }
 
 static uint64_t g_card_pages; /* store pages the card's file has room for; 0: no card */
+#define CARD_GIVE_UP 20u /* failed writes in a row: no more of them */
+static uint32_t g_card_fails;
+
+static inline uint32_t blob_bytes(const Slot *s)
+{
+    return s->len == RAW ? CHUNK : s->len;
+}
+
+/* A chunk of 64-bit words, by hand. */
+static inline void copy_chunk(void *to, const void *from)
+{
+    uint64_t *d = (uint64_t *)to;
+    const uint64_t *s = (const uint64_t *)from;
+    for (uint32_t i = 0; i < CHUNK / 8; i++) {
+        d[i] = s[i];
+    }
+}
+
+/* The chunk of slot s from its packed bytes at from: true if it is whole. */
+static inline bool unpack(const Slot *s, const uint8_t *from, uint8_t *to);
 
 /* ---- LZ4 block format */
 
@@ -371,6 +393,15 @@ static int32_t lz_dec(const uint8_t *s, uint32_t n, uint8_t *d, uint32_t cap)
         o += ml;
     }
     return (int32_t)o;
+}
+
+static inline bool unpack(const Slot *s, const uint8_t *from, uint8_t *to)
+{
+    if (s->len == RAW) {
+        copy_chunk(to, from);
+        return true;
+    }
+    return lz_dec(from, s->len, to, CHUNK) == (int32_t)CHUNK;
 }
 
 static uint64_t hash64k(const void *p)
@@ -585,6 +616,56 @@ bool o2n_pack_candidate(uint64_t chunk)
             (int32_t)(t - w.s->back_s) >= (int32_t)(BURST_BACK_S * n));
 }
 
+O2nPackWhy o2n_pack_why(uint64_t chunk)
+{
+    Where w;
+    if (!g_on || !where(chunk, false, &w)) {
+        return O2N_PACK_WHY_NEW;
+    }
+    const Slot *s = w.s;
+    const uint32_t n = s->backn;
+    if (n == LEFT_ALONE) {
+        return O2N_PACK_WHY_SECTION;
+    }
+    if (n >= BACKOFF_GIVE_UP) {
+        return O2N_PACK_WHY_GIVEN_UP;
+    }
+    if (now_s() < s->until) {
+        return !s->ref && s->len == REJECTED ? O2N_PACK_WHY_REJECTED
+               : n                           ? O2N_PACK_WHY_BACKOFF
+                                             : O2N_PACK_WHY_OTHER;
+    }
+    return s->seen_s ? O2N_PACK_WHY_WARM : O2N_PACK_WHY_NEW;
+}
+
+bool o2n_pack_is_raw(uint64_t chunk)
+{
+    Where w;
+    return where(chunk, false, &w) && w.s->ref && w.s->len == RAW;
+}
+
+/* A chunk that does not compress, as it is (EVT170). EVT169's warp ended with 0
+   MiB free and some thousand such chunks in memory, refused again every five
+   minutes. One wins nothing before its page is on the card, so only with room
+   for it in the file, an eighth of which stays for the others, and while no
+   more than RAW_WAITING pages wait to be written: some seconds of writes. */
+#define RAW_WAITING 1024u
+#define RAW_LATER_S 5u
+#define CARD_STEADY_MOST (6ull << 30)
+typedef enum { RAW_NEVER, RAW_LATER, RAW_NOW } RawRoom;
+
+static RawRoom raw_room(void)
+{
+    if (!g_card_pages || g_card_fails >= CARD_GIVE_UP ||
+        g_room.pages + g_room.carded + g_card_pages / 8 > g_card_pages) {
+        return RAW_NEVER;
+    }
+    return o2n_pstore_waiting(&g_room) >= RAW_WAITING ||
+                   (!g_pack_burst && g_st.card_wrote >= CARD_STEADY_MOST)
+               ? RAW_LATER
+               : RAW_NOW;
+}
+
 static bool plain_chunk(uint64_t chunk)
 {
     MemoryInfo mi;
@@ -625,6 +706,7 @@ int o2n_pack_prepare(uint64_t chunk, uint64_t *hash)
     if (!s->seen_s || s->seen != h) {
         s->seen = h;
         s->seen_s = t ? t : 1;
+        s->len = 0; /* other bytes may compress */
         g_st.noted++;
         return 0;
     }
@@ -632,14 +714,28 @@ int o2n_pack_prepare(uint64_t chunk, uint64_t *hash)
         g_st.young++;
         return 0;
     }
-    uint32_t n = lz_enc(g_copy, CHUNK, g_scratch, MAX_PACKED);
-    if (!n) {
-        s->until = t + REJECT_SECONDS;
-        s->len = REJECTED;
-        g_st.rejects++;
-        return 0;
-    }
+    /* Not tried again on bytes that did not compress (one that waits for the
+       card comes by every RAW_LATER_S). */
+    uint32_t n = s->len == REJECTED ? 0 : lz_enc(g_copy, CHUNK, g_scratch, MAX_PACKED);
     lock();
+    if (!n) {
+        const RawRoom room = raw_room();
+        g_room.now = now_s();
+        const uint32_t page = room == RAW_NOW ? o2n_pstore_alloc_page(&g_room, g_card_pages) : 0;
+        if (page) {
+            copy_chunk((void *)(uintptr_t)(g_store + (uint64_t)(page - 1) * UNIT), g_copy);
+            s->ref = page;
+            s->len = RAW;
+        } else {
+            s->until = t + (room == RAW_NEVER ? REJECT_SECONDS : RAW_LATER_S);
+            s->len = REJECTED;
+            g_st.rejects += room == RAW_NEVER;
+            g_st.raw_later += room != RAW_NEVER;
+        }
+        unlock();
+        *hash = h;
+        return page != 0;
+    }
     uint32_t ref = units_alloc((n + UNIT - 1) / UNIT);
     if (ref) {
         uint8_t *dst = (uint8_t *)(uintptr_t)(g_store + (uint64_t)(ref - 1) * UNIT);
@@ -662,7 +758,7 @@ void o2n_pack_cancel(uint64_t chunk)
     }
     lock();
     if (w.s->ref && !bit_get(w.bits, w.idx)) {
-        units_free(w.s->ref, w.s->len);
+        units_free(w.s->ref, blob_bytes(w.s));
         w.s->ref = 0;
         w.s->len = 0;
         g_st.cancels++;
@@ -772,7 +868,9 @@ bool o2n_pack_commit(uint64_t chunk, uint64_t hash)
     s->packn = (uint8_t)(s->packn < 255 ? s->packn + 1 : 255);
     s->packed_s = now_s() | 1;
     g_st.raw += CHUNK;
-    g_st.comp += s->len;
+    g_st.comp += blob_bytes(s);
+    g_st.raws += s->len == RAW;
+    g_st.raw_now += s->len == RAW;
     unlock_unless(batch);
     return true;
 }
@@ -799,7 +897,7 @@ bool o2n_pack_card_on(void)
 /* Locked. True if some of the chunk's packed bytes are on the card only. */
 static bool on_card(const Slot *s)
 {
-    return g_card_pages && !o2n_pstore_in_ram(&g_room, s->ref, (s->len + UNIT - 1u) / UNIT);
+    return g_card_pages && !o2n_pstore_in_ram(&g_room, s->ref, (blob_bytes(s) + UNIT - 1u) / UNIT);
 }
 
 /* Locked. The chunk of slot s into g_card_out, page by page of the store from
@@ -818,7 +916,7 @@ static bool card_fetch(uint64_t chunk, const Slot *s)
         kept[i] = msg[i];
     }
     const uint64_t from = (uint64_t)(s->ref - 1) * UNIT;
-    const uint32_t size = (s->len + UNIT - 1u) / UNIT * UNIT;
+    const uint32_t size = (blob_bytes(s) + UNIT - 1u) / UNIT * UNIT;
     uint32_t rc = 0;
     for (uint32_t done = 0; done < size && !rc;) {
         const uint64_t at = from + done;
@@ -845,8 +943,7 @@ static bool card_fetch(uint64_t chunk, const Slot *s)
     for (uint32_t i = 0; i < 0x100 / 8; i++) {
         msg[i] = kept[i];
     }
-    if (!rc && lz_dec(g_card_in, s->len, g_card_out, CHUNK) == (int32_t)CHUNK &&
-        hash64k(g_card_out) == s->seen) {
+    if (!rc && unpack(s, g_card_in, g_card_out) && hash64k(g_card_out) == s->seen) {
         g_card_have = chunk;
         return true;
     }
@@ -860,12 +957,16 @@ static bool card_fetch(uint64_t chunk, const Slot *s)
 static const O2nPackWriteRule k_card_steady = {O2N_PSTORE_UPP * 3 / 4, 10, 60};
 static const O2nPackWriteRule k_card_urgent = {O2N_PSTORE_UPP * 3 / 4, 0, 5};
 static const O2nPackWriteRule k_card_test = {0, 0, 0}; /* whatever is there */
-#define CARD_GIVE_UP 20u /* failed writes in a row: no more of them */
 /* A card takes some hundred TiB over its life; a run should still not write
-   without end to pack the same chunks again and again. Then only when memory
-   is short. */
-#define CARD_STEADY_MOST (6ull << 30)
-static uint32_t g_card_fails;
+   without end to pack the same chunks again and again. After CARD_STEADY_MOST
+   only when memory is short. */
+
+static bool g_card_hurry;
+
+void o2n_pack_card_hurry(bool on)
+{
+    g_card_hurry = on;
+}
 
 uint64_t o2n_pack_card_write(bool urgent)
 {
@@ -876,7 +977,8 @@ uint64_t o2n_pack_card_write(bool urgent)
     uint64_t first = 0;
     lock();
     g_room.now = now_s();
-    const uint32_t n = o2n_pstore_write_begin(&g_room, g_card_pages, O2N_PACK_CARD_RUN / CHUNK,
+    const uint32_t most = (g_card_hurry ? O2N_PACK_CARD_RUN_HURRY : O2N_PACK_CARD_RUN) / CHUNK;
+    const uint32_t n = o2n_pstore_write_begin(&g_room, g_card_pages, most,
                                               g_testing ? &k_card_test
                                               : urgent  ? &k_card_urgent
                                                         : &k_card_steady,
@@ -886,6 +988,7 @@ uint64_t o2n_pack_card_write(bool urgent)
         return 0;
     }
     /* Those pages stay mapped and as they are until write_end. */
+    o2n_packcard_hurry(g_card_hurry);
     const u64 t0 = armGetSystemTick();
     const uint32_t rc = o2n_packcard_write(first * CHUNK,
                                            (const void *)(uintptr_t)(g_store + first * CHUNK),
@@ -910,6 +1013,8 @@ uint64_t o2n_pack_card_write(bool urgent)
     }
     g_card_fails = 0;
     g_st.card_wrote += (uint64_t)n * CHUNK;
+    g_st.card_fast_wrote += g_card_hurry ? (uint64_t)n * CHUNK : 0;
+    g_st.card_fast_ticks += g_card_hurry ? took : 0;
     return (uint64_t)n * CHUNK;
 }
 
@@ -1285,16 +1390,12 @@ static uint32_t restore(uint64_t chunk, bool fault, bool quiet, bool entry)
     if (!alias) {
         g_st.alias_failed++;
     }
-    int32_t got = CHUNK;
+    bool whole = true;
     if (card) {
-        const uint64_t *from = (const uint64_t *)(const void *)g_card_out;
-        uint64_t *to = (uint64_t *)(void *)dst;
-        for (uint32_t i = 0; i < CHUNK / 8; i++) {
-            to[i] = from[i];
-        }
+        copy_chunk(dst, g_card_out);
         g_card_have = 0;
     } else {
-        got = lz_dec(blob(s->ref), s->len, dst, CHUNK);
+        whole = unpack(s, blob(s->ref), dst);
     }
     kept_put(dst, kept);
     if (alias) {
@@ -1306,10 +1407,11 @@ static uint32_t restore(uint64_t chunk, bool fault, bool quiet, bool entry)
             o2n_pause_unlock();
         }
     }
-    if (got != (int32_t)CHUNK) {
+    if (!whole) {
         g_st.restore_failed++;
     }
-    units_free(s->ref, s->len);
+    g_st.raw_now -= s->len == RAW;
+    units_free(s->ref, blob_bytes(s));
     s->ref = 0;
     s->len = 0;
     s->seen_s = 0;
@@ -1345,7 +1447,7 @@ static uint32_t restore(uint64_t chunk, bool fault, bool quiet, bool entry)
         g_st.quiet++;
     }
     unlock();
-    return got == (int32_t)CHUNK ? 0 : 0xffffu;
+    return whole ? 0 : 0xffffu;
 }
 
 /* The SDK's preemption-free sections: a thread with a nonzero disable count
@@ -1674,7 +1776,8 @@ static uint32_t discard_one(uint64_t chunk)
     }
     lock();
     if (bit_get(w.bits, w.idx)) {
-        units_free(w.s->ref, w.s->len);
+        g_st.raw_now -= w.s->len == RAW;
+        units_free(w.s->ref, blob_bytes(w.s));
         w.s->ref = 0;
         w.s->len = 0;
         w.s->seen_s = 0;
@@ -1787,6 +1890,13 @@ static void card_log(bool final)
                   (unsigned long)(g_st.card_read_bytes >> 10), (unsigned long)g_st.card_reads,
                   ms_of(g_st.card_read_ticks), ms_of(g_st.card_read_max),
                   (unsigned long)g_st.card_bad, g_st.card_read_rc, (unsigned long)g_st.card_lost);
+    O2N_INFO_LONG("memory pack card: %lu MiB of that written in long writes while a scene loaded, "
+                  "in %lu ms; %lu MiB wait to be written; %lu MiB packed now do not compress and "
+                  "lie there whole (%lu such chunks in all, %lu times one waited for the card)",
+             (unsigned long)(g_st.card_fast_wrote >> 20), ms_of(g_st.card_fast_ticks),
+             (unsigned long)((o2n_pstore_waiting(&g_room) * CHUNK) >> 20),
+             (unsigned long)((g_st.raw_now * CHUNK) >> 20), (unsigned long)g_st.raws,
+             (unsigned long)g_st.raw_later);
 }
 
 void o2n_pack_log(bool final)

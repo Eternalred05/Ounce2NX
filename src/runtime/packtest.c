@@ -110,9 +110,10 @@ const char *o2n_commit_check_fault(uint64_t addr, bool section, bool *pinned, ch
    the preemption count set; and a chunk never mapped is read whose map finds no
    memory, once in the exception and twice outside it. */
 #define CHUNK 0x10000u
-#define CHUNKS 5u /* of some 29 KiB each when packed */
+#define CHUNKS 6u /* of some 29 KiB each when packed */
 #define PLAIN 2u  /* these two lie over the end of a page of the store: two reads */
 #define SECTION 4u
+#define WHOLE 5u /* this one does not compress: kept as it is */
 #define SHORT 2u /* maps outside the exception that find no memory either */
 #define MARK O2N_SD_ROOT "/memory-pack.test"
 
@@ -150,11 +151,11 @@ static bool mark(const char *build)
     return !fclose(f) && ok;
 }
 
-/* Word i of test chunk k: three of eight are new ones each time. */
+/* Word i of test chunk k: three of eight are new ones each time, all of WHOLE's. */
 static uint64_t word(uint64_t seed, uint32_t k, uint32_t i)
 {
     const uint64_t v = (seed + k * CHUNK + i) * 0x9e3779b97f4a7c15ull;
-    return i % 8 < 3 ? v ^ v >> 29 : k;
+    return i % 8 < 3 || k == WHOLE ? v ^ v >> 29 : k;
 }
 
 /* Reads the word at addr, which must be want, with every register checked. */
@@ -189,6 +190,9 @@ static const char *card_and_back(const char **step, char *why, size_t n)
         if (o2n_pack_prepare(at, &hash) != 1 || !o2n_pack_commit(at, hash)) {
             return "a chunk could not be packed";
         }
+        if (o2n_pack_is_raw(at) != (k == WHOLE)) {
+            return "a chunk was not packed as it should be";
+        }
     }
     *step = "writing to the card";
     while (o2n_pack_card_write(true)) {
@@ -199,7 +203,7 @@ static const char *card_and_back(const char **step, char *why, size_t n)
             return "packed bytes are still in memory";
         }
     }
-    static const uint8_t k_order[CHUNKS] = {PLAIN, SECTION, 0, 1, 3};
+    static const uint8_t k_order[CHUNKS] = {PLAIN, SECTION, 0, WHOLE, 1, 3};
     const uint64_t aside0 = g_o2n_aside_count, unpin0 = g_o2n_unpin_count;
     for (uint32_t j = 0; j < CHUNKS; j++) {
         const uint32_t k = k_order[j];
