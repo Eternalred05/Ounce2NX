@@ -2073,4 +2073,25 @@ leaves. The card gets a new fix pack, with six mesh shaders rebuilt.
   stay the same: on a PC the old and new shaders gave the same vertices, and no
   triangle with a visible pixel was left out.
 
-**Result.** Not tested yet.
+**Result.** One run of some 5,750 frames, handheld, until the player closed the
+game. It left the Sacred Forest Meadow, where EVT176 had closed, and played on
+for some 3,700 frames. The log has no GPU error and no failed memory request.
+
+| Place | GPU clock, MHz | ms a frame | GPU, ms |
+|---|---|---|---|
+| Sacred Forest Meadow | 614, then 922 for the last 30 frames | 98 | 98 |
+| Sacred Forest Meadow | 922 | 59 to 70 | 52 to 70 |
+| The last place visited | 922 | 33.8 | 28.7 |
+
+- The shadow map's memory was given back with its texture still named, as before.
+  The placeholder took its place and nothing faulted.
+- On the charger the last stretch ran close to the 30 fps limit. On battery only
+  the meadow was measured.
+- Leaving out the light of hidden leaves gained less than hoped. At 922 MHz, one
+  of the six shaders (`3439aaa071d868ae`) costs about half as much a vertex. Four
+  cost the same as before, and the sixth has no figure to compare. The likely
+  reason: the GPU runs 32 threads together, so one visible leaf makes all of them
+  go through the light.
+- The meadow is lighter than in EVT176 (83 ms), but part of that may be the view:
+  the timed frames had fewer plants.
+- The log does not show whether the leaves are whole now.
