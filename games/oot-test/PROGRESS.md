@@ -2166,5 +2166,25 @@ at 922 MHz) used the new program with EVT178's shaders and settings, so it says
 nothing about the changes above. It went through 3,149 frames and more without a GPU
 error, at 50 to 68 ms a frame in play, where the GPU took 38 to 59 of them.
 
-The work pauses here. To go on: put the fix pack and `game.ini` of EVT179 on the card
-and time the meadow at the same GPU clock as EVT178's 70 to 74 ms.
+The fix pack and `game.ini` went to the card after that run, and were read back.
+
+**The frame limit.** The player then set `fps_limit` from 30 to 60 and `texture_size`
+from 256 to 512, and says the game runs better overall. The same settings file also
+has the log and both traces off, so that run left no log and the gain has no figures.
+What the two logged runs at 30 say (GPU at 922 MHz):
+
+| Stretch | ms a frame | GPU, ms | Asleep for the limit, ms |
+|---|---|---|---|
+| EVT178, frames 2578 to 3163 | 34.1 | 23.6 | 18.0 |
+| EVT178, frames 2049 to 2577 | 38.0 | 33.7 | 10.9 |
+| EVT178, the meadow, frames 4692 to 4978 | 69.7 | 69.2 | 0.0 |
+
+- In light places the limit itself held the game at 30 fps.
+- Near 33 ms it seems to cost frames too: the game slept 10.9 ms a frame and still
+  missed the limit, with the GPU idle for some 4 ms.
+- In the meadow it did nothing. There the GPU is the limit.
+- What the log costs is not known. It writes some 150 to 200 lines a second to the SD
+  card.
+
+The work pauses here. To go on: one run with `log_level = info`, `fps_limit = 60`, in
+the meadow, at the same GPU clock as EVT178's 70 to 74 ms.

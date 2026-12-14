@@ -34,6 +34,9 @@ Colossus and the Spirit Temple. A tester plays in Kokiri Forest on another
 console
 ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1)).
 
+Set `fps_limit` to 60 in the settings app. With 30, its default, the runtime sleeps in
+light places and can miss 30 fps near the limit (EVT179).
+
 The target is a steady 20 fps on battery, then 30. Longer loading is fine if
 play is smooth.
 
