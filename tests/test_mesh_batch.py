@@ -24,7 +24,7 @@ PARTS=(
     ('static bool shader_raw(','/* --- the big-scratch queue'),
     ('/* The shader bound at deko3d graphics stage st','/* A pass-through geometry shader forwards'),
     ('static bool draw_ready(NvnQueueHost *q)\n{','/* --- NVN2 mesh draws'),
-    ('#define MESH_RING (8u << 20)','/* Commands the render (0), compute (1)'),
+    ('#define MESH_RING (24u << 20)','/* Commands the render (0), compute (1)'),
     ('static bool g_pass_mesh;','static bool meshfix_ready(void)\n{'),
     ('static void meshfix_run(','/* gpu_mesh_cull (EVT153): shaders/meshcull_csh.glsl'),
     ('#define MCULL_KEYS 64u','static bool mcull_ready(void)\n{'),

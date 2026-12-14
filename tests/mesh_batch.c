@@ -1266,6 +1266,13 @@ static void compute_wait(NvnQueueHost *q, uint32_t what)
     }
 }
 
+/* The readback of the foliage alone (EVT176) is never asked for here. */
+static bool leaf_fs(const NvnShader *ps)
+{
+    (void)ps;
+    return false;
+}
+
 /* The readback reads a draw's outputs through the copy engine. */
 static void mrb_copy(DkCmdBuf cb, uint64_t key, const RecMeshDraw *r, const NvnProgHost *p,
                      uint32_t cap, DkGpuAddr par, DkBufExtents vtx, DkBufExtents idx)

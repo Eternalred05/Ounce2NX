@@ -1991,4 +1991,49 @@ stayed free. The places are read off the order of the loads in the log.
   game is told of a budget of 1856 MiB, not 2048, and should stay at some 1728.
   A scene it left may have to load again sooner.
 
+**Result.** One run of some 5,790 frames, handheld, with the Spirit Temple and
+then a warp with the ocarina to the Sacred Forest Meadow, a new place. Nothing
+closed. The charger was out from about frame 3605 to 5729.
+
+| Place | GPU clock, MHz | ms a frame | GPU, ms |
+|---|---|---|---|
+| Spirit Temple | 922 | 35 to 39 | 28 to 30 |
+| Spirit Temple | 614 | 40 to 45 | 33 to 39 |
+| Sacred Forest Meadow, arriving | 614 | 107 | 99 |
+| Sacred Forest Meadow | 614 | 79 | 78 |
+
+- It felt slower than EVT174, which ran on the charger only. On the charger the
+  two are the same (35 to 37 ms).
+- The memory holds: the game stayed at 1727 MiB, at least 227 MiB were free, and
+  the card was left alone in play.
+- On the charger the GPU stands idle for 6.8 ms from a frame's end to the next
+  one's first work. Two causes are the runtime's own or can be shortened:
+  - The game makes some 60 textures a frame. For each, the runtime read its
+    table of some 8000 textures from the start to find a free place: 3.5 ms a
+    frame.
+  - After a present the game asks every 1 ms whether the GPU has got to a mark,
+    so it learns of it up to 1.5 ms late.
+- In the meadow every leaf glows as if it were a lamp. They are too bright in the
+  colour pass already, before the bloom. The pixel shaders, and the vertex shader
+  of some bushes, gave the right values on a PC. The foliage drawn with mesh
+  shaders is not checked yet.
+- There, some plants launch up to 993 mesh workgroups where 496 had room, so
+  parts of them were not drawn.
+
+<p><img src="../../docs/zelda-evt/evt175.jpg" width="480" alt="EVT175"><br><em>On battery, handheld: the Sacred Forest Meadow after the warp. Every leaf glows. From the game's own small log picture (256x144), so it is blurred.</em></p>
+
+### EVT176 (12-14)
+
+**Change.** Less waiting between two frames, and a look at the leaves. The shader
+packs stay EVT172's.
+- A bit for each place in the texture table tells the free ones, so a new texture
+  finds its place at once.
+- When the game sleeps after it has asked for the GPU's mark, the sleep ends once
+  the mark changes. It looked once a millisecond, now ten times.
+- The room for the outputs of mesh shaders goes from 8 to 24 MiB, so plants of up
+  to some 1480 workgroups are whole. That takes 16 MiB more memory.
+- With the D-pad's right and down held, the log folder also gets `light-<k>.bin`:
+  the constants, light probes and addresses the leaves' shaders read in that
+  frame. The log gets the first vertices of the foliage, with their light.
+
 **Result.** Not tested yet.

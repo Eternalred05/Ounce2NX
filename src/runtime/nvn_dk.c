@@ -55,6 +55,7 @@
 #include "o2n/pgate.h"
 #include "o2n/clearskip.h"
 #include "o2n/diagfile.h"
+#include "o2n/slotmap.h"
 #include "o2n/romfs_io.h"
 #include "o2n/slab.h"
 #include "o2n/textdraw.h"
@@ -5022,6 +5023,8 @@ void o2n_nvn_gpu_span_drop(uint32_t slot)
 /* Textures the game finalized whose images stay for commands it recorded
    before (o2n/texkeep.h). Service thread only. */
 static O2nTexKeep g_tex_keep;
+/* The texture table's taken slots (o2n/slotmap.h). Service thread only. */
+static uint64_t g_tex_map[NVN_TEX_BLOCKS * NVN_TEX_BLOCK / 64u];
 
 static void tex_free(uint32_t slot)
 {
@@ -5030,6 +5033,7 @@ static void tex_free(uint32_t slot)
         h->fini = 0;
         h->ok = 0;
         __atomic_store_n(&h->used, 0, __ATOMIC_RELEASE);
+        o2n_slotmap_free(g_tex_map, slot - 1);
     }
 }
 
@@ -6001,30 +6005,27 @@ static uint32_t tex_init(NvnCall *c)
     }
     /* A slot, in a block of the table made here on first need. */
     uint32_t slot = 0;
-    o2n_spin_lock(&g_nvn.lock);
-    for (uint32_t b = 0; b < NVN_TEX_BLOCKS && !slot; b++) {
-        NvnTexHost *blk = g_nvn.tex[b];
+    const uint32_t at = o2n_slotmap_first(g_tex_map, NVN_TEX_BLOCKS * NVN_TEX_BLOCK);
+    if (at < NVN_TEX_BLOCKS * NVN_TEX_BLOCK) {
+        NvnTexHost *blk = g_nvn.tex[at / NVN_TEX_BLOCK];
         if (!blk) {
-            o2n_spin_unlock(&g_nvn.lock);
             blk = table_block((size_t)NVN_TEX_BLOCK * sizeof(NvnTexHost), 1);
-            o2n_spin_lock(&g_nvn.lock);
-            if (!blk) {
-                break;
+            if (blk) {
+                __atomic_store_n(&g_nvn.tex[at / NVN_TEX_BLOCK], blk, __ATOMIC_RELEASE);
             }
-            __atomic_store_n(&g_nvn.tex[b], blk, __ATOMIC_RELEASE);
         }
-        for (uint32_t i = 0; i < NVN_TEX_BLOCK; i++) {
-            if (!blk[i].used) {
-                static uint32_t gen; /* under g_nvn.lock */
-                memset(&blk[i], 0, sizeof(blk[i]));
-                blk[i].used = 1;
-                blk[i].gen = ++gen ? gen : ++gen; /* never 0 */
-                slot = b * NVN_TEX_BLOCK + i + 1;
-                break;
-            }
+        if (blk) {
+            static uint32_t gen;
+            NvnTexHost *e = &blk[at % NVN_TEX_BLOCK];
+            o2n_spin_lock(&g_nvn.lock);
+            memset(e, 0, sizeof(*e));
+            e->used = 1;
+            e->gen = ++gen ? gen : ++gen; /* never 0 */
+            o2n_spin_unlock(&g_nvn.lock);
+            o2n_slotmap_take(g_tex_map, at);
+            slot = at + 1;
         }
     }
-    o2n_spin_unlock(&g_nvn.lock);
     if (!slot) {
         ONCE("NVN: texture table full");
         return k_fail;
@@ -9756,7 +9757,10 @@ static void bind_program(NvnQueueHost *q, const RecProgram *r)
  * each mesh workgroup reads its task's payload back. */
 #include "meshfix_csh_dksh.h"
 
-#define MESH_RING (8u << 20)   /* a queue's mesh outputs, made at its first mesh draw */
+/* A queue's mesh outputs, made at its first mesh draw. One draw gets half of
+   it. Up to EVT175 it was 8 MiB, and in the Lost Woods plants that launch up
+   to 993 mesh workgroups had room for 496: the rest was not drawn. */
+#define MESH_RING (24u << 20)
 #define MESH_IND_GROUPS 2048u  /* the most workgroups of one indirect draw */
 #define MESH_PAR 0x100u        /* a draw's parameter block, in the compute ring */
 #define MESH_SB_PARAM 13u      /* tools/shaders/o2n_mesh.py SB_PARAM, SB_VTX, SB_IDX */
@@ -9835,9 +9839,21 @@ typedef struct {
 } MrbEnt;
 static DkMemBlock g_mrb;
 static bool g_mrb_failed, g_mrb_done;
+/* Once more on the frame the player asked for (leaf_post), for the foliage
+   alone: each vertex shows the light its mesh shader gave it (EVT176). */
+static bool g_mrb_leaf;
 static MrbEnt g_mrb_ent[MRB_MAX];
 static uint32_t g_mrb_n;
 static uint64_t g_mrb_present;
+
+static bool leaf_fs(const NvnShader *ps);
+
+static bool mrb_wants(const NvnShader *ps)
+{
+    return g_pass_on && !g_mrb_done && g_mrb_n < MRB_MAX && !g_mrb_failed &&
+           (!g_mrb_leaf || leaf_fs(ps));
+}
+
 /* Skipped mesh draws by reason (mesh_skip), logged with the readback. */
 #define MESH_WHY_MAX 8u
 static const char *g_mesh_why[MESH_WHY_MAX];
@@ -11239,7 +11255,7 @@ static void mrb_log(uint64_t n)
              "under one (the render enable set around each), %lu conditions ended",
              (unsigned long)g_rc_sets, (unsigned long)g_rc_draws, (unsigned long)g_rc_offs);
     csrb_log();
-    for (uint32_t i = 0; i < g_mrb_disp_n; i++) {
+    for (uint32_t i = 0; i < g_mrb_disp_n && !g_mrb_leaf; i++) {
         const uint32_t *d = (const uint32_t *)(base + MRB_DISP_AT + i * 16u);
         O2N_INFO("NVN mesh rb: indirect dispatch %u on q%u: shader %016lx, workgroups at 0x%lx: %u %u %u",
                  i, g_mrb_disp_q[i], (unsigned long)g_mrb_disp_key[i],
@@ -11257,7 +11273,7 @@ static void mrb_log(uint64_t n)
                  (unsigned long)(e->ind ? e->ind : e->count), e->words, e->max_v, e->pv, e->cap,
                  w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[8], w[9], w[10], w[11]);
         uint32_t nw = e->words < 32 ? e->words : 32;
-        for (uint32_t k = 0; k < 2 && (k + 1) * nw * 4 <= MRB_VTX; k++) {
+        for (uint32_t k = 0; k < (g_mrb_leaf ? 5u : 2u) && (k + 1) * nw * 4 <= MRB_VTX; k++) {
             char t[400];
             size_t len = 0;
             for (uint32_t c = 0; c < nw && len + 16 < sizeof(t); c++) {
@@ -11920,7 +11936,7 @@ static uint32_t mb_draw(NvnQueueHost *q, const RecMeshDraw *r, NvnProgHost *p, N
         alone = MB_ALONE_IND;
     } else if (ts && !g_mesh_task_args) {
         alone = MB_ALONE_ARGS;
-    } else if (g_pass_on && !g_mrb_done && g_mrb_n < MRB_MAX && !g_mrb_failed) {
+    } else if (mrb_wants(ps)) {
         alone = MB_ALONE_READ;
     } else if (!pools || !g_c0_ring || !mesh_ring_made(q)) {
         alone = MB_ALONE_ROOM;
@@ -12574,7 +12590,7 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
            before the full barrier there: the mesh work only has to be done.
            The readback's copies (diagnostics) go through the copy engine,
            which keeps the full barrier. */
-        bool mrb = g_pass_on && !g_mrb_done && g_mrb_n < MRB_MAX && !g_mrb_failed;
+        bool mrb = mrb_wants(ps);
         shader_inval(cb, mrb ? DkBarrier_Full : DkBarrier_Primitives, 0);
         tt_mark(cb, td, 3);
         if (mrb) {
@@ -16043,8 +16059,11 @@ static uint32_t g_pass_draw_lines;
 static uint64_t g_pass_pairs[PASS_PAIRS];
 static uint32_t g_pass_npairs;
 
+static void leaf_draw(const NvnReplayState *rs);
+
 static void pass_draw_line(const NvnQueueHost *q, uint32_t qi, uint32_t draw)
 {
+    leaf_draw(&q->rs);
     const NvnReplayState *rs0 = &q->rs;
     const uint64_t pair = (uint64_t)rs0->gprog[DkStage_Vertex] << 32 |
                           rs0->gprog[DkStage_Fragment];
@@ -16400,6 +16419,8 @@ static void pass_note(const NvnQueueHost *q, uint32_t op, const void *pl)
 static void mos_pre(uint64_t n);
 static void mos_post(uint64_t n);
 static void mos_end_frame(void);
+static void leaf_pre(uint64_t n);
+static void leaf_post(uint64_t n);
 
 /* EVT155: the D-pad's left and down held at present n time the next frame.
    Without diagnostics the pass and mesh time lines (pt_log) came only 30 and
@@ -16455,10 +16476,12 @@ static void pass_present(uint64_t n)
     mb_harvest();
     ptw_pre(n);
     mos_pre(n);
+    leaf_pre(n);
     g_pass_on = pass_frame(n);
     if (g_pass_on) {
         mg_reset();
     }
+    leaf_post(n);
     mos_post(n);
     hunt_post(n);
     g_pass_cond_lines = 0;
@@ -23186,7 +23209,7 @@ static void shot_record(NvnQueueHost *q, const NvnWinHost *w, const NvnTexHost *
 #define MOS_W (MOS_TW * MOS_COLS)
 #define MOS_H (MOS_TH * MOS_ROWS)
 #define MOS_PITCH (MOS_W * 4u)
-#define MOS_MAX 3u
+#define MOS_MAX 6u
 #define MOS_GAP 300u
 static struct {
     DkMemBlock mem;
@@ -23440,6 +23463,266 @@ static void mos_post(uint64_t n)
         dkMemBlockDestroy(g_mos.mem);
         g_mos.mem = NULL;
         g_mos.state = 0;
+    }
+}
+
+/* --- what lights the leaves (EVT176, diagnostic) ------------------------------------
+ *
+ * In the Sacred Grove every leaf glows as if it were a lamp (EVT175). The
+ * shaders of leaves and bushes are the only ones that read the baked light
+ * probes themselves, through addresses in storage buffers. Run on the host
+ * with made-up probes they are right, so this takes what the game gives them:
+ * on the mosaic's frame (the D-pad's right and down), from the first draws
+ * of such shaders, the uniform and storage buffers of every stage and the
+ * start of everything the storage buffers
+ * point at, with slices further on where that is large. It goes to
+ * light-<k>.bin in the log folder: records of LeafHead and their bytes,
+ * rounded up to 16. kind 1: a uniform buffer, 2: a storage buffer, 3: memory
+ * one points at; a: draw, b: NVN stage << 8 | slot, or for kind 3 the word. */
+#define LEAF_BYTES (6u << 20)
+#define LEAF_DRAWS 8u
+#define LEAF_PTRS 96u
+#define LEAF_MAX 3u
+typedef struct {
+    uint32_t magic, kind, a, b;
+    uint64_t gpu, size, vs, fs;
+} LeafHead;
+static const uint64_t k_leaf_vs[] = {0xb1f06157308e3b22ull, 0x86c334c437f15552ull,
+                                     0x4475744fc4d06943ull};
+/* Pixel shaders of the foliage drawn with mesh shaders, which light it per
+   vertex from the same probes. */
+static const uint64_t k_leaf_fs[] = {0x087ef21b3a72ad3aull, 0x0fb4823639295a2dull,
+                                     0x96dbc0392691b437ull};
+static struct {
+    DkMemBlock mem;
+    uint8_t *cpu;
+    uint32_t at, draws, ptrs, made;
+    uint32_t state; /* 0 idle, 1 for the next frame, 2 that frame, 3 being written */
+    uint64_t ptr[LEAF_PTRS];
+    uint64_t pair[LEAF_DRAWS];
+    volatile uint32_t written;
+} g_leaf;
+static O2nDiagFile g_leaf_df;
+static O2nDiagSeg g_leaf_seg;
+
+static const uint8_t *leaf_cpu(uint64_t gpu, uint64_t size)
+{
+    const uint8_t *p = gpu && !(gpu & 3) ? cap_cpu(gpu, size) : NULL;
+    return p && o2n_gate_readable((uint64_t)(uintptr_t)p, size) ? p : NULL;
+}
+
+static bool leaf_put(LeafHead *h, const uint8_t *p)
+{
+    const uint32_t n = ((uint32_t)h->size + 15u) & ~15u;
+    if (!p || g_leaf.at + sizeof(*h) + n > LEAF_BYTES) {
+        return false;
+    }
+    h->magic = 0x4641454Cu; /* LEAF */
+    memcpy(g_leaf.cpu + g_leaf.at, h, sizeof(*h));
+    memcpy(g_leaf.cpu + g_leaf.at + sizeof(*h), p, (size_t)h->size);
+    g_leaf.at += (uint32_t)sizeof(*h) + n;
+    return true;
+}
+
+static bool leaf_fs(const NvnShader *ps)
+{
+    for (uint32_t i = 0; ps && i < sizeof(k_leaf_fs) / sizeof(k_leaf_fs[0]); i++) {
+        if (ps->key == k_leaf_fs[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint64_t leaf_key(uint32_t prog, uint32_t stage)
+{
+    const NvnProgHost *p = prog ? nvn_prog_host(prog) : NULL;
+    for (uint32_t i = 0; p && i < p->n && i < NVN_STAGES; i++) {
+        if (p->sh[i] && p->sh[i]->dk_stage == stage) {
+            return p->sh[i]->key;
+        }
+    }
+    return 0;
+}
+
+/* What lies at an address a storage buffer holds: the first 256 KiB (or
+   less, as much as is mapped) and 4 KiB of each further MiB. */
+static void leaf_follow(LeafHead h, uint64_t gpu)
+{
+    for (uint32_t i = 0; i < g_leaf.ptrs; i++) {
+        if (g_leaf.ptr[i] == gpu) {
+            return;
+        }
+    }
+    if (g_leaf.ptrs >= LEAF_PTRS) {
+        return;
+    }
+    static const uint32_t sizes[] = {256u << 10, 64u << 10, 16u << 10, 4u << 10, 1u << 10, 256, 64};
+    for (uint32_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        const uint8_t *p = leaf_cpu(gpu, sizes[i]);
+        if (!p) {
+            continue;
+        }
+        g_leaf.ptr[g_leaf.ptrs++] = gpu;
+        h.gpu = gpu;
+        h.size = sizes[i];
+        if (!leaf_put(&h, p)) {
+            return;
+        }
+        for (uint32_t m = 1; !i && m < 96; m++) {
+            h.gpu = gpu + ((uint64_t)m << 20);
+            h.size = 4096;
+            if (!(p = leaf_cpu(h.gpu, h.size)) || !leaf_put(&h, p)) {
+                return;
+            }
+        }
+        return;
+    }
+}
+
+static void leaf_draw(const NvnReplayState *rs)
+{
+    if (g_leaf.state != 2 || g_leaf.draws >= LEAF_DRAWS) {
+        return;
+    }
+    const uint64_t vs = leaf_key(rs->gprog[DkStage_Vertex], DkStage_Vertex);
+    bool leaf = false;
+    for (uint32_t i = 0; i < sizeof(k_leaf_vs) / sizeof(k_leaf_vs[0]); i++) {
+        leaf |= vs == k_leaf_vs[i];
+    }
+    const uint64_t fs = leaf_key(rs->gprog[DkStage_Fragment], DkStage_Fragment);
+    for (uint32_t i = 0; i < sizeof(k_leaf_fs) / sizeof(k_leaf_fs[0]); i++) {
+        leaf |= fs == k_leaf_fs[i];
+    }
+    if (!leaf) {
+        return;
+    }
+    for (uint32_t i = 0; i < g_leaf.draws; i++) {
+        if (g_leaf.pair[i] == (vs ^ fs * 3u)) {
+            return; /* one draw of each pair */
+        }
+    }
+    const uint32_t d = g_leaf.draws++;
+    g_leaf.pair[d] = vs ^ fs * 3u;
+    LeafHead h = {.a = d, .vs = vs, .fs = fs};
+    for (uint32_t st = 0; st < 6; st++) {
+        for (uint32_t s = 0; s < 16; s++) {
+            h.b = st << 8 | s;
+            h.kind = 1;
+            h.gpu = rs->ubo[st][s][0];
+            h.size = rs->ubo[st][s][1] < 4096 ? rs->ubo[st][s][1] : 4096;
+            if (h.gpu && h.size) {
+                (void)leaf_put(&h, leaf_cpu(h.gpu, h.size));
+            }
+        }
+    }
+    for (uint32_t st = 0; st < 6; st++) {
+        for (uint32_t s = 0; s < 16; s++) {
+            h.b = st << 8 | s;
+            h.kind = 2;
+            h.gpu = rs->ssbo[st][s][0];
+            h.size = rs->ssbo[st][s][1] < 4096 ? rs->ssbo[st][s][1] & ~3ull : 4096;
+            const uint8_t *p = h.gpu && h.size ? leaf_cpu(h.gpu, h.size) : NULL;
+            if (!p || !leaf_put(&h, p)) {
+                continue;
+            }
+            h.kind = 3;
+            const uint32_t words = (uint32_t)(h.size / 4u);
+            for (uint32_t w = 0; w + 1 < words && w < 256; w++) {
+                uint32_t v[2];
+                memcpy(v, p + w * 4u, 8);
+                if (v[1] && v[1] < 0x100u && !(v[0] & 3u)) {
+                    LeafHead f = h;
+                    f.b = st << 24 | s << 16 | w;
+                    leaf_follow(f, (uint64_t)v[1] << 32 | v[0]);
+                }
+            }
+        }
+    }
+    /* The frame's values the leaves' light is multiplied by (bank 6: slot 3). */
+    static const uint8_t vec[] = {5, 34, 56};
+    for (uint32_t i = 0; i < sizeof(vec); i++) {
+        const float *v = (const float *)(const void *)leaf_cpu(
+            rs->ubo[1][3][0] ? rs->ubo[1][3][0] + vec[i] * 16ull : 0, 16);
+        if (v) {
+            O2N_INFO("NVN light: draw %u (vs %016lx fs %016lx): frame vector %u = %ld %ld %ld "
+                     "%ld (millionths)",
+                     d + 1, (unsigned long)vs, (unsigned long)fs, vec[i], (long)(v[0] * 1e6f),
+                     (long)(v[1] * 1e6f), (long)(v[2] * 1e6f), (long)(v[3] * 1e6f));
+        }
+    }
+}
+
+static void leaf_done(O2nDiagFile *d, bool ok)
+{
+    O2N_INFO("NVN light: %u draws, %u addresses, %u KiB %s %s", g_leaf.draws, g_leaf.ptrs,
+             g_leaf.at >> 10, ok ? "written to" : "could not be written to", d->path);
+    __atomic_store_n(&g_leaf.written, 1u, __ATOMIC_RELEASE);
+}
+
+static void leaf_drop(void)
+{
+    dkMemBlockDestroy(g_leaf.mem);
+    g_leaf.mem = NULL;
+    g_leaf.state = 0;
+}
+
+/* Present n: the frame recorded is over (its file), then whether the next
+   one is the mosaic's (leaf_post, after the passes of it were chosen). */
+static void leaf_pre(uint64_t n)
+{
+    (void)n;
+    if (g_leaf.state == 3 && __atomic_load_n(&g_leaf.written, __ATOMIC_ACQUIRE)) {
+        leaf_drop();
+    }
+    if (g_leaf.state != 2) {
+        return;
+    }
+    if (!g_leaf.at) {
+        O2N_INFO("NVN light: no draw of the leaves' shaders in this frame");
+        leaf_drop();
+        return;
+    }
+    O2nDiagFile *d = &g_leaf_df;
+    g_leaf.made++;
+    o2n_snprintf(d->path, sizeof(d->path), "%s/light-%u.bin", o2n_log_dir(), g_leaf.made);
+    g_leaf_seg = (O2nDiagSeg){g_leaf.cpu, g_leaf.at};
+    d->size = g_leaf.at;
+    d->fill = NULL;
+    d->segs = &g_leaf_seg;
+    d->nsegs = 1;
+    d->done = leaf_done;
+    d->ctx = NULL;
+    __atomic_store_n(&g_leaf.written, 0u, __ATOMIC_RELEASE);
+    if (!o2n_diagfile_post(d)) {
+        O2N_INFO("NVN light: the diagnostic file queue is full; %s is left out", d->path);
+        leaf_drop();
+        return;
+    }
+    g_leaf.state = 3;
+}
+
+static void leaf_post(uint64_t n)
+{
+    if (!g_pass_on || g_mos.want != n || g_leaf.state || g_leaf.made >= LEAF_MAX) {
+        return;
+    }
+    DkMemBlockMaker mm;
+    dkMemBlockMakerDefaults(&mm, g_nvn.dev, LEAF_BYTES);
+    mm.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    g_leaf.mem = memblock_create(&mm);
+    if (!g_leaf.mem) {
+        O2N_INFO("NVN light: no memory block (%u KiB)", LEAF_BYTES >> 10);
+        return;
+    }
+    g_leaf.cpu = dkMemBlockGetCpuAddr(g_leaf.mem);
+    g_leaf.at = g_leaf.draws = g_leaf.ptrs = 0;
+    g_leaf.state = 2;
+    if (g_mrb_done && !g_mrb_failed) {
+        g_mrb_leaf = true;
+        g_mrb_done = false;
+        g_mrb_n = 0;
+        g_mrb_disp_n = MRB_DISP_MAX; /* no dispatches this time */
     }
 }
 
