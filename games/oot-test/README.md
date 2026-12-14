@@ -6,21 +6,23 @@ screenshots, is in [PROGRESS.md](PROGRESS.md).
 
 ## Where it stands
 
-Latest tested build: **EVT167** (`0.1.117-evt167`, 2026-12-13); the table
-is its state. **EVT169** (`0.1.119-evt169`, 2026-12-14) is out for testing:
-[what it changes](PROGRESS.md#evt168-long-frames-and-the-warp).
+Latest tested build: **EVT169** (`0.1.119-evt169`, 2026-12-14):
+[what it changes](PROGRESS.md#evt168-long-frames-and-the-warp) and
+[what came out](PROGRESS.md#evt169-12-14). Rows marked EVT167 were last
+measured in that build.
 
 | What | State |
 |---|---|
 | Boot, title, movies, HD Rumble | Works |
 | New save and existing save | Works |
 | Menus | Works, with the right picture |
-| Picture in play | Whole and clean: no black blink in 4461 frames. A texture flickers now and then |
-| Rooms of the Spirit Temple, on battery | 40 to 50 ms a frame (20 to 24 fps) |
-| Entrance hall of the Spirit Temple, on battery | 61 ms a frame (about 16 fps) |
+| Picture in play | Whole and clean: no black blink in 4461 frames (EVT167). A texture flickers now and then |
+| Rooms of the Spirit Temple, on battery | 40 to 50 ms a frame, 20 to 24 fps (EVT167) |
+| Entrance hall of the Spirit Temple, on battery | 61 ms a frame, about 16 fps (EVT167) |
+| A stretch of 4869 frames in play, on battery | 51 to 56 ms a frame, 18 to 20 fps; one frame over 100 ms |
 | Doors between rooms | Work |
-| Warp with the ocarina | **Runs out of memory** in its loading screen |
-| Single frames | A few take 0.2 to 0.8 s, while the game packs the picture of an autosave |
+| Warp with the ocarina | **Does not get through**: no crash any more, but with no memory free its loading screen crawls |
+| Single slow frames | The two with a save picture took 115 and 123 ms (0.2 to 0.8 s before). More saves have to confirm it |
 
 Times are from one Switch 1 in handheld mode, on battery, with a clock tool:
 CPU 1785 MHz, GPU 614 MHz, memory 1600 MHz. Play has gone through the Desert
@@ -34,13 +36,16 @@ play is smooth.
 ## What is left
 
 - Memory for the warp: the next scene loads while the old one still stands.
-  In EVT167 the game mapped some 570 MiB more in 23 seconds. EVT168 moves
-  packed memory to the SD card and lets threads wait for memory.
-- Speed: frames are limited by the GPU. In a room's frame of 55 ms, the
-  largest passes are the colour pass (12 ms), the depth prepass (10 ms) and
-  a 128x128 pass (7 ms). Mesh draws take 16 ms in all, inside those passes.
-- The single slow frames (EVT168 has a fix to test), and the texture that
-  flickers.
+  In EVT169 the game mapped some 530 MiB more, with 256 MiB free when it
+  began. The 512 MiB file on the SD card filled up, and the same memory was
+  packed and brought back over and over.
+- Speed: frames are limited by the GPU. In a frame of 56 ms in EVT169, the
+  largest passes are the colour pass (18 ms) and the depth prepass (12 ms).
+  Mesh draws take 9 ms in each of them.
+- Mesh draws in batches save about 3 ms a frame and the smaller fog grid
+  about 2 ms. Both still run every other stretch, for the comparison
+  (`gpu_mesh_batch` and `gpu_fog_grid`), and can stay on.
+- The texture that flickers.
 
 ## How it runs on a Switch 1
 

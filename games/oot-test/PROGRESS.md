@@ -1744,4 +1744,45 @@ code now fails 10 of its 13 modes.
   for that run. If a start dies in it, the next one leaves both off. EVT168's
   code dies in it.
 
-**Result.** Not tested on the console yet.
+**Result.** The save loads again, play is even, and the warp still has no
+memory. On battery, in handheld mode, with the clock tool (GPU 614 MHz).
+
+The way out to the card:
+- The self-test at boot passed, and the crash of EVT168 is gone.
+- Over the run 653 MiB went to the card and 187 MiB came back, in some
+  12,000 reads. No read or write failed and no chunk was lost.
+
+Frames, over 4869 of them in a row (4444 to 9312, some 260 s):
+- 51 to 56 ms on average. One frame took over 100 ms, and none took 200.
+- The two switches set to `alternate` gave four combinations, each measured
+  three or four times:
+
+  | ms between frames | Fog at 70% | Fog at the game's size |
+  |---|---|---|
+  | Mesh draws in batches | 51.1 | 52.8 |
+  | Mesh draws alone | 54.0 | 55.9 |
+
+  So the batches save about 3 ms and the smaller fog grid about 2 ms. Within
+  a batch a mesh draw takes 211 us of GPU time, and alone 280 us.
+- The environment map costs about 1 ms a frame, with one face in 4 frames.
+- The log does not name the place, so these times are not set against
+  EVT167's rooms (40 to 50 ms) or its hall (61 ms).
+
+The single slow frames:
+- The game read back two save pictures in this run, at frames 3419 and 3420.
+  Those frames took 115 and 123 ms, where such frames took 200 to 800 ms.
+  Each read took 34 ms of CPU time.
+- That is only two, and the long even stretch had none. More saves during
+  play have to confirm it.
+
+The warp with the ocarina:
+- It did not crash, but it did not get through. From about frame 9950 the
+  game mapped some 530 MiB more, and 256 MiB were free when it began.
+- The 512 MiB file on the card was full, and so was memory: 0 MiB free. From
+  then on the same chunks were packed and brought back over and over, some
+  30,800 packs in the last minutes.
+- The last frames took 12 to 47 s each. The log ends there without a crash
+  report, so the game was most likely closed by hand.
+- The card gives room for what nobody reads. Here the game reads most of it
+  again, so more waiting does not help: the warp needs more room, or less
+  memory in use before it starts.
