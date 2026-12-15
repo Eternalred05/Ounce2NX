@@ -2846,6 +2846,32 @@ static bool skip_shader(NvnShader *s)
     return s->skip == 2;
 }
 
+/* gpu_mesh_thin (o2n/gfx.h): the listed mesh shaders and their n. */
+static uint64_t g_thin_keys[64];
+static uint8_t g_thin_by[64];
+static uint32_t g_thin_n;
+void o2n_nvn_set_mesh_thin(const uint64_t *keys, const uint8_t *by, uint32_t n)
+{
+    if (n > 64u) {
+        n = 64u;
+    }
+    memcpy(g_thin_keys, keys, n * sizeof(keys[0]));
+    memcpy(g_thin_by, by, n);
+    g_thin_n = n;
+}
+
+/* What mesh parameter 7's bits 8-15 get for a mesh shader: 256 / its n, the
+   hash bytes below which a workgroup draws (0: all its workgroups). */
+static uint32_t mesh_thin_of(const NvnShader *s)
+{
+    for (uint32_t i = 0; i < g_thin_n; i++) {
+        if (g_thin_keys[i] == s->key) {
+            return 256u / g_thin_by[i];
+        }
+    }
+    return 0u;
+}
+
 /* The rasterizer state the game's polygon state gives, with rasterizer
    discard, depth clamp and NVN2's provoking vertex mode set apart from it. */
 static void rast_bind(DkCmdBuf cb, const NvnReplayState *rs)
@@ -15123,7 +15149,7 @@ static uint32_t mb_draw(NvnQueueHost *q, const RecMeshDraw *r, NvnProgHost *p, N
         DkCmdBuf mc = mb_buf(q, MB_MESH);
         /* The parameter blocks (o2n_mesh.py; mesh_draw has the same). */
         uint32_t w[ML_AT + ML_WORDS] = {ts ? 0u : r->first + done, pv, ts ? n : cap, ts ? 0u : n};
-        w[7] = indexed ? 1u : 0u;
+        w[7] = (indexed ? 1u : 0u) | (g_thin_n ? mesh_thin_of(ms) << 8 : 0u); /* gpu_mesh_thin */
         w[13] = tpw;
         w[14] = tn;
         if (ts) {
@@ -15559,7 +15585,7 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
         w[13] = tpw;
         w[14] = nt;
         /* gpu_mesh_indexed: unused triangles as ones of no area (o2n_mesh.py). */
-        w[7] = vsi ? 1u : 0u;
+        w[7] = (vsi ? 1u : 0u) | (g_thin_n ? mesh_thin_of(ms) << 8 : 0u); /* gpu_mesh_thin */
         if (targs) {
             /* What the task shader writes over (o2n_mesh.py wrap_task). A
                pack built before it leaves them: one mesh workgroup that takes

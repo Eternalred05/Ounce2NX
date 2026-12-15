@@ -2150,6 +2150,11 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         FAIL("%s line %u: gpu_skip takes 16-digit shader keys (64 in all)", O2N_GAME_INFO_NAME,
              gi->skip_bad_line);
     }
+    if (gi->mesh_thin_bad_line) {
+        FAIL("%s line %u: gpu_mesh_thin takes a number from 2 to 255, then 16-digit mesh shader "
+             "keys (64 in all)",
+             O2N_GAME_INFO_NAME, gi->mesh_thin_bad_line);
+    }
     if (gi->stall_samples_bad_line) {
         FAIL("%s line %u: stall_samples must be two whole seconds, 5 <= first < second <= "
              "3600",
@@ -3226,6 +3231,12 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         O2N_INFO("%s: gpu_kick_split on: the GPU driver gets command entries in parts of 512 "
                  "(can hang a game)",
                  O2N_GAME_INFO_NAME);
+    }
+    if (gi->mesh_thin_n) {
+        o2n_nvn_set_mesh_thin(gi->mesh_thin, gi->mesh_thin_by, gi->mesh_thin_n);
+        O2N_INFO("%s: gpu_mesh_thin: %u mesh shader(s) draw one of every 2 to 255 of their "
+                 "workgroups (with a pack built since EVT192)",
+                 O2N_GAME_INFO_NAME, gi->mesh_thin_n);
     }
     if (gi->skip_n) {
         o2n_nvn_set_skip(gi->skip, gi->skip_n);

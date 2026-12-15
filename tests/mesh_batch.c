@@ -1402,6 +1402,13 @@ static bool skip_shader(NvnShader *s)
     bad("gpu_skip is off, yet a mesh draw was looked up in its list");
     return false;
 }
+static uint32_t g_thin_n;
+static uint32_t mesh_thin_of(const NvnShader *s)
+{
+    (void)s;
+    bad("gpu_mesh_thin is off, yet a mesh draw was looked up in its list");
+    return 0u;
+}
 static uint32_t g_gsf_n;
 static bool fold_plan(NvnQueueHost *q, uint32_t prim)
 {

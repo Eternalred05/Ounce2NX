@@ -1900,6 +1900,20 @@ bool o2n_game_info_load(O2nGameInfo *gi, const char *path)
             if (!o2n_bisect_add_keys(val, gi->skip, &gi->skip_n, 64) && !gi->skip_bad_line) {
                 gi->skip_bad_line = lineno;
             }
+        } else if (strcmp(key, "gpu_mesh_thin") == 0) {
+            /* <n> <key> ...: n from 2 to 255, then one key at least. */
+            char *end = NULL;
+            unsigned long by = strtoul(val, &end, 10);
+            uint32_t from = gi->mesh_thin_n;
+            if (end && end != val && (*end == ' ' || *end == '\t') && by >= 2 && by <= 255 &&
+                o2n_bisect_add_keys(end, gi->mesh_thin, &gi->mesh_thin_n, 64) &&
+                gi->mesh_thin_n > from) {
+                for (uint32_t k = from; k < gi->mesh_thin_n; k++) {
+                    gi->mesh_thin_by[k] = (uint8_t)by;
+                }
+            } else if (!gi->mesh_thin_bad_line) {
+                gi->mesh_thin_bad_line = lineno;
+            }
         } else if (strcmp(key, "gpu_bisect_ms") == 0) {
             char *end = NULL;
             unsigned long v = strtoul(val, &end, 10);

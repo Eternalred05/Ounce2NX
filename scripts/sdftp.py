@@ -1024,6 +1024,23 @@ def read_skip(path):
     return keys
 
 
+def read_mesh_thin(path):
+    """The profile's 'gpu_mesh_thin = <n> <key> ...' lines (docs/profile.md) as [(n, [keys])]."""
+    out, total = [], 0
+    for at, v in read_key_lines(path, "gpu_mesh_thin"):
+        w = v.replace(",", " ").split()
+        if len(w) < 2 or not w[0].isdigit() or not 2 <= int(w[0]) <= 255:
+            die("%s: gpu_mesh_thin takes a number from 2 to 255, then mesh shader keys" % at)
+        for k in w[1:]:
+            if len(k) != 16 or any(c not in "0123456789abcdefABCDEF" for c in k):
+                die("%s: gpu_mesh_thin takes 16-digit shader keys" % at)
+        out.append((int(w[0]), [k.lower() for k in w[1:]]))
+        total += len(w) - 1
+    if total > 64:
+        die("%s: gpu_mesh_thin lists %d keys (64 at most)" % (path, total))
+    return out
+
+
 def read_marks(path):
     """The profile's 'gpu_marks = on|off' value (docs/profile.md), or None."""
     lines = read_key_lines(path, "gpu_marks")
@@ -2131,6 +2148,12 @@ def ini_text(profile):
         info += "".join("gpu_skip = %s\n" % " ".join(skeys[i:i + 16])
                         for i in range(0, len(skeys), 16))
         print("game.ini: gpu_skip with %d shader(s)" % len(skeys))
+    thin = read_mesh_thin(profile)
+    if thin:
+        info += "# Mesh shaders that draw one of every n of their workgroups (docs/engine-switches.md).\n"
+        info += "".join("gpu_mesh_thin = %d %s\n" % (n, " ".join(ks[i:i + 16]))
+                        for n, ks in thin for i in range(0, len(ks), 16))
+        print("game.ini: gpu_mesh_thin with %d shader(s)" % sum(len(ks) for _n, ks in thin))
     marks = read_marks(profile)
     if marks:
         info += "# A diagnostic: a GPU timestamp before each draw and dispatch (docs/profile.md).\n"

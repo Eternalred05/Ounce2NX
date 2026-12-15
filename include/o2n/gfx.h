@@ -438,6 +438,14 @@ void o2n_nvn_set_bisect(const uint64_t *keys, uint32_t n, uint32_t phase_ms);
    game that stops on the failed GPU work does not cut it off. */
 void o2n_nvn_fault_report_wait(uint32_t ms);
 void o2n_nvn_set_skip(const uint64_t *keys, uint32_t n);
+/* gpu_mesh_thin: the listed mesh shaders draw one of every by[i] (2 to 255)
+   of their mesh workgroups: the runtime gives 256 / by[i] in mesh parameter
+   7's bits 8-15, and the mesh wrapper (tools/shaders/o2n_mesh.py) runs the body
+   of the workgroups a hash of keeps, unused primitives in the others. A
+   shader and its depth twin listed with the same n leave out the same
+   workgroups. A module built before EVT192 draws them all. Boot, before the
+   first draw. */
+void o2n_nvn_set_mesh_thin(const uint64_t *keys, const uint8_t *by, uint32_t n);
 /* gpu_marks: a GPU timestamp before each draw and dispatch, so a GPU fault
    report names the last one the GPU passed (a diagnostic). Boot. */
 void o2n_nvn_set_marks(bool on);

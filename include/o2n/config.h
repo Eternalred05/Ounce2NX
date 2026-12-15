@@ -1099,6 +1099,14 @@ typedef struct {
     uint64_t skip[64];
     uint32_t skip_n;
     uint32_t skip_bad_line;
+    /* gpu_mesh_thin = <n> <key> ... (lines add up, at most 64 keys; n from 2
+       to 255): the listed mesh shaders draw one of every n of their mesh
+       workgroups (o2n/gfx.h o2n_nvn_set_mesh_thin). A bad line sets
+       mesh_thin_bad_line; the boot refuses. */
+    uint64_t mesh_thin[64];
+    uint8_t mesh_thin_by[64];
+    uint32_t mesh_thin_n;
+    uint32_t mesh_thin_bad_line;
     /* gpu_marks = on | off: a diagnostic GPU timestamp before each draw and
        dispatch, named in GPU fault reports. A bad value sets
        marks_bad_line; the boot refuses. */

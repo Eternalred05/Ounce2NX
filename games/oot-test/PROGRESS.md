@@ -2419,4 +2419,35 @@ off, 31 to 35.
 **Change.** EVT189 with `gpu_target_barrier = off`, and EVT179's fix pack back on the card
 (EVT190's 16 capped shaders out until a run shows them better). One change against EVT189.
 
+**Result.** Slow everywhere to the player, on battery and then on the charger (handheld both times,
+texture_size 256): 28 to 81 ms a frame over the windows, worst where there are plants or rain. In
+the slowest windows (72 to 80 GPU ms a frame) the emulated mesh shaders took 44 to 50 ms: about 30
+mesh draws a frame alone at 0.7 to 1.2 ms each, the rest in batches. Their time follows the vertices
+they make, 80 to 95 ns a vertex: the rain (3fa631a86435d3e8, 146,000 vertices, and its twin
+a667b8bba94befa2) 17 ms a frame, the leaves and plants 10 to 15. EVT189's cuts (lights, probes, fog)
+touched none of that.
+
+The player saw leaves and grass "dance". Eight screenshots of a burst (about 0.2 s apart, Hyrule
+Field, Link standing) differ only where grass is: rocks, a tree and hills match to JPEG noise, with no
+shift. No camera jitter then, and no extra draws (mesh draws a frame follow the place: 15 in the fast
+windows, 90 in the slow ones): the game's wind sway, seen at 30 to 80 ms a frame of uneven length.
+
+### EVT192 (12-15)
+
+**Change.** `gpu_mesh_thin` (new, [engine switches](../../docs/engine-switches.md)): the listed mesh
+shaders draw one of every n of their mesh workgroups. The runtime gives 256 / n in mesh parameter 7
+and the mesh wrapper (`tools/shaders/o2n_mesh.py`) runs the body only where a hash of the workgroup
+(its task and its number among the task's) falls under it; the others draw nothing. A shader and its
+depth twin, found by equal vertex counts in EVT188 to EVT191's logs, get the same n, or the pre-pass
+would leave holes. Rain 1 in 4 (3fa631a8 + a667b8bb); rain effects and shadows 1 in 3 (acf47e25,
+d4171cf9, e8c66728, a8df4b43, 3500af98); leaves and plants 1 in 2 (fed302d7 + d98076e4, edeefae4 +
+a934ed1a, 066f5daf). Shaders that draw large surfaces (millions of pixels: a203347b, 3a6340a0,
+fed01393) are not listed. n is in game.ini, so it changes without a new pack.
+
+The 12 modules were built by the recipe of the card's (EVT178/179: the full build's jobs, the
+translated GLSL of `o2n-full/mesh-out`, the EVT172 uam, the profile's register caps and probe
+list): with the wrapper of the last commit it gave the card's 12 modules byte for byte, then the new
+wrapper. Registers did not change; local memory stayed or shrank. The hash takes shifts and xors
+only, so the barrier hazard check reads every instruction (46,645, none found).
+
 **Result.** Not tested yet.
