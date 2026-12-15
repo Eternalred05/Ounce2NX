@@ -36,7 +36,7 @@ tested build is EVT178 (2026-12-14).
 - **Memory:** since EVT173 the game drops the scenes it has left. A long run
   through two temples, with a warp by ocarina, ended with memory to spare.
 - **Does not work yet:** the Sacred Forest Meadow is slow, and its picture
-  still has defects (main is on upstream's 0.1.5 since EVT180; EVT184 leaves out the plants: 30 fps on the charger in most places; EVT185 makes the Sacred Forest Meadow fast, with a few white shapes left that EVT186 removes, not tested yet). The Temple of
+  still has defects (main is on upstream's 0.1.5 since EVT180; EVT184 leaves out the plants: 30 fps on the charger in most places; EVT185 makes the Sacred Forest Meadow fast; its white shapes are the sky through the left-out leaves, which EVT187 brings back, not tested yet). The Temple of
   Time stopped for up to 2.6 s at times (EVT175 has a fix, not tried there yet).
   A texture flickers now and then.
 - **By hand:** the desktop app does not make all of its files yet.

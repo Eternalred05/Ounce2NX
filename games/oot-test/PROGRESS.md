@@ -2325,4 +2325,27 @@ discard, as the other plant twins' pixel shaders have). It costs 2 to 7 ms a fra
 **Change.** `101ecb327aafe9b1` is left out too. It is the first EVT on main since main moved to
 upstream's 0.1.5.
 
+**Result.** No crash, some 10,200 frames on the charger. Leaving `101ecb327aafe9b1` out changed
+nothing: the white shapes in the Sacred Forest Meadow are the same. The pass mosaic shows why: in
+the colour pass the sky's own gradient fills them. They are not depth with no colour over it but
+holes: the leaves round the meadow and the ivy on its walls are left out with the other plants, and
+the sky behind them shows through, bright against the dark meadow.
+
+Two other places stand out:
+
+| On the charger | ms a frame | Most of it |
+|---|---|---|
+| Kakariko in the rain | 42 | GPU 41 |
+| Kakariko graveyard | 55 | `d1cb997bfbc1a924` 9.8 ms for about 760 pixels; the rain (`3fa631a86435d3e8`) 9.6 ms |
+| Lake Hylia | 66 | GPU 66, spread over some 2,400 draws a frame; green bars of light over the water |
+
+<p><img src="../../docs/zelda-evt/evt186.jpg" width="480" alt="EVT186"><br><em>On the charger: the Sacred Forest Meadow. The white shapes are the sky, seen through where the left-out leaves were.</em></p>
+
+### EVT187 (12-15)
+
+**Change.** The leaves round the meadow and the ivy come back: `fed302d791a4ba43` (the plant shader
+with the most pixels on screen) with `d98076e4148db34f` and `a8df4b4354adef06` (its depth and
+shadow), and `e842ebc3779d1d1a`. Grass and bushes stay out. `101ecb327aafe9b1` is drawn again. In the
+graveyard `d1cb997bfbc1a924` is left out.
+
 **Result.** Not tested yet.
