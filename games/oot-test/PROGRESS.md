@@ -2310,4 +2310,19 @@ That depth stayed with no colour over it, and the light passes lit it as an open
 and `a8df4b4354adef06` (plant depth in the shadow map, with the same depth-only pixel shader as
 `d98076e4148db34f`).
 
+**Result.** No crash, some 4,400 frames on the charger, closed by the player. The Sacred Forest
+Meadow is fast now: 36 ms a frame (GPU 35), against 52 to 58 ms in this run's other heavy stretches
+and 61 ms in EVT184's graveyard. The Kakariko graveyard is still slow. Most of the white shapes are
+gone, but some remain: the large leaf cards round the meadow, and thin dotted lines on its walls.
+The depth pass still draws them with `101ecb327aafe9b1`: few vertices (about 800 to 3,800) over many
+pixels (up to 191,000), with an alpha-tested pixel shader (`b2bc05744cbb9550`: a texture array and a
+discard, as the other plant twins' pixel shaders have). It costs 2 to 7 ms a frame in the meadow.
+
+<p><img src="../../docs/zelda-evt/evt185.jpg" width="480" alt="EVT185"><br><em>On the charger: the Sacred Forest Meadow. The plants and most of their white shapes are gone; the leaf cards round it still show white.</em></p>
+
+### EVT186 (12-15)
+
+**Change.** `101ecb327aafe9b1` is left out too. It is the first EVT on main since main moved to
+upstream's 0.1.5.
+
 **Result.** Not tested yet.
