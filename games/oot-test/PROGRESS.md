@@ -2348,4 +2348,22 @@ with the most pixels on screen) with `d98076e4148db34f` and `a8df4b4354adef06` (
 shadow), and `e842ebc3779d1d1a`. Grass and bushes stay out. `101ecb327aafe9b1` is drawn again. In the
 graveyard `d1cb997bfbc1a924` is left out.
 
+**Result.** No crash, some 21,700 frames on the charger (Lake Hylia, the Sacred Forest Meadow, the
+Fire Temple's entrance). The leaves round the meadow are back and the big white shapes are gone. Thin
+dotted lines remain on its walls and trees: the ivy, still left out. The meadow costs 47 ms a frame
+with the leaves (36 without, EVT185). The graveyard was not visited.
+
+Lake Hylia is the slowest place so far, 66 to 69 ms a frame. The passes take about 44 ms of it; the
+other 24 ms a frame are outside every pass. There the runtime adds about 38 full GPU waits a frame:
+`gpu_target_barrier`, from upstream's 0.1.5, puts a barrier where the game drew and then binds other
+render targets with none between. The meadow has 4.6 ms outside the passes.
+
+<p><img src="../../docs/zelda-evt/evt187.jpg" width="480" alt="EVT187"><br><em>On the charger: the Sacred Forest Meadow with its leaves back. The ivy on the walls is still left out, as dotted lines.</em></p>
+
+### EVT188 (12-15)
+
+**Change.** `gpu_target_barrier = alternate`: the barrier is on and off in turns, one frame pacing
+report each, so one run in Lake Hylia compares both. Also the ivy comes back (`edeefae4c37b0257`
+with its depth, `a934ed1af79131cc`).
+
 **Result.** Not tested yet.
