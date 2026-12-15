@@ -6,8 +6,8 @@ screenshots, is in [PROGRESS.md](PROGRESS.md).
 
 ## Where it stands
 
-Latest tested build: **EVT178** (`0.1.128-evt178`, 2026-12-14):
-[what it changes and what came out](PROGRESS.md#evt178-12-14). Rows marked
+Latest tested build: **EVT179** (`0.1.129-evt179`, 2026-12-15, run as EVT180's test):
+[what came out](PROGRESS.md#evt180-12-15). Rows marked
 with another build were last measured in that one.
 
 | What | State |
@@ -19,7 +19,7 @@ with another build were last measured in that one.
 | Rooms of the Spirit Temple, on battery | 40 to 50 ms a frame, 20 to 24 fps (EVT167) |
 | Entrance hall of the Spirit Temple, on battery | 61 ms a frame, about 16 fps (EVT167) |
 | Most of the play, on battery | 35 to 43 ms a frame, about 24 to 28 fps (EVT171) |
-| The slowest places so far, on battery | 64 to 86 ms a frame, mostly mesh draws. The Sacred Forest Meadow: 93 to 126 ms (EVT176), 98 in one stretch of EVT177; on the charger 70 to 74 (EVT178) |
+| The slowest places so far, on battery | 64 to 86 ms a frame, mostly mesh draws. The Sacred Forest Meadow: 93 to 126 ms (EVT176), 76 to 88 since EVT179; on the charger 70 to 74 (EVT178) |
 | Spirit Temple, on the charger (GPU at 922 MHz) | 35 to 45 ms a frame, 22 to 28 fps |
 | Temple of Time, on the charger | 57 ms a frame on average, with stops of 0.4 to 2.6 s (EVT174). EVT175 has a fix, but has not been there yet |
 | Long play through several scenes | Works: 14,280 frames with at least 102 MiB free (EVT174), 8400 before that (EVT173) |

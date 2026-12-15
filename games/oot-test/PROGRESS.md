@@ -2206,4 +2206,35 @@ What to look at: the memory checks at boot pass, no crash when memory runs short
 the forest's ground textures (EVT178) stay right, no black frames, and the frame times
 against EVT179's.
 
+**Result.** The run that came back still had EVT179's program: its NSP was not the
+one installed. It did use EVT180's `game.ini`, EVT179's fix pack, `fps_limit` 60,
+`texture_size` 512 and the log, on battery (GPU at 614 MHz), so it is the first
+measure of EVT179's shader cuts. No crash, no GPU error.
+
+| Sacred Forest Meadow, on battery | ms a frame | GPU, ms |
+|---|---|---|
+| EVT176 | 93 to 126 | 93 to 126 |
+| EVT179's shaders, four stretches | 76 to 88 | 76 to 87 |
+
+- The grass (`fed302d791a4ba43`) took 10 to 12 ms a frame at 614 MHz. In EVT178 it
+  took 12.5 at 922 MHz, which is some 19 at 614.
+- The GPU is busy all the time: 0.4 ms a frame of gap between two frames. The rest
+  of the meadow's GPU time is spread over many draws. The plants' depth pass and
+  shadow map take some 4 ms, and the environment map's faces 1.4 ms a frame on
+  average, up to 6 ms in the frames that draw one.
+- Other places on battery: 41 ms a frame, and 59 to 63 in a heavier one.
+
+### EVT181 (12-15)
+
+**Change.** The keys that let Donkey Kong Bananza run smoothly, on Zelda, with the
+merged program of EVT180, which has not run yet either:
+- `fourth_core = on`: the console's fourth core takes the runtime's graphics thread
+  and the game's threads that ask for it.
+- `gpu_present_wait = game`: a present with no free window texture waits in the game's
+  own thread, as on the console.
+- `gpu_map_quick = on`: small GPU maps are made at once.
+
+Bananza's RAM compression stays off: Zelda keeps the fork's LZ4 packing. Most of these
+keys spare the CPU. In the meadow the GPU is the limit, so the gain there may be small.
+
 **Result.** Not tested yet.
