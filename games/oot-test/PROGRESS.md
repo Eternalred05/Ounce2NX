@@ -2517,4 +2517,17 @@ left out. Those are Zelda's shadow maps (1000x1000, 1600x1600, 512 to 518); its 
 For the next cut, the player holds the D-pad's left and down in Kakariko: that frame is timed with
 every queue's work (`gpu_queue_times` is on), which names what the compute queue spends there.
 
+**Result.** Cut too much: water, trees and more went missing. About 100 draws a frame were left
+out. Only the 1000x1000 targets (depth format 0x32, 125 draws with the leaves' shadow shaders
+EVT194 had already left out) are shadow maps; the square 1600x1600 and 512 to 518 targets have
+another format (0x34, as the 256x144 and 284x160 depth passes) and take large surfaces such as the
+terrain's (3a6340a0, a203347b), likely depth seen from above that the water and the trees read.
+No frame was timed with the D-pad in this run.
+
+### EVT197 (12-15)
+
+**Change.** `gpu_skip_shadow` takes the sizes of the square depth-only targets to leave out (up to
+4; `on` keeps meaning 512 or more). The profile gives `1000`: only the shadow maps, about 1.3 ms a
+frame in Kakariko (EVT195).
+
 **Result.** Not tested yet.

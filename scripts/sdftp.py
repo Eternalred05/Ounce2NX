@@ -882,6 +882,20 @@ def read_memory_pack(path):
     return v
 
 
+def read_skip_shadow(path):
+    """The profile's 'gpu_skip_shadow = off|on|<size> ...' value (up to 4 sizes, 64 to 8192), or None."""
+    lines = read_key_lines(path, "gpu_skip_shadow")
+    if not lines:
+        return None
+    at, v = lines[-1]
+    v = " ".join(v.split())
+    sizes = v.split(" ")
+    if v not in ("off", "on") and not (1 <= len(sizes) <= 4 and
+                                       all(s.isdigit() and 64 <= int(s) <= 8192 for s in sizes)):
+        die("%s: gpu_skip_shadow must be off, on, or up to 4 sizes from 64 to 8192" % at)
+    return v
+
+
 def read_fog_grid(path):
     """The profile's 'gpu_fog_grid = off|50..90|alternate' value, or None."""
     lines = read_key_lines(path, "gpu_fog_grid")
@@ -1063,7 +1077,6 @@ CHOICE_KEYS = (("gpu_serialize", ("off", "lists", "calls", "queues", "kick", "ow
                ("gpu_dry_fence", ("on", "off")),
                ("gpu_replay_rare", ("on", "off")),
                ("gpu_target_barrier", ("on", "off", "alternate")),
-               ("gpu_skip_shadow", ("off", "on")),
                ("gpu_swapchain_images", ("game", "2", "3", "4")),
                ("gpu_readback", ("off", "on")),
                ("gpu_passthrough_test", ("off", "on")),
@@ -2003,6 +2016,11 @@ def ini_text(profile):
             info += "# %s (o2n/config.h).\n" % note
             info += "%s = %s\n" % (key, v)
             print("game.ini: %s = %s" % (key, v))
+    ss = read_skip_shadow(profile)
+    if ss:
+        info += "# Draws into square depth-only targets of these sizes (shadow maps) are left out (o2n/config.h).\n"
+        info += "gpu_skip_shadow = %s\n" % ss
+        print("game.ini: gpu_skip_shadow = %s" % ss)
     fg = read_fog_grid(profile)
     if fg:
         info += "# The fog volumes' cells, in per cent of the game's each way (o2n/config.h).\n"

@@ -2848,10 +2848,32 @@ static bool skip_shader(NvnShader *s)
 
 /* gpu_skip_shadow (o2n/gfx.h): draws into shadow maps are left out (EVT196). */
 static bool g_skip_shadow;
+static uint16_t g_skip_shadow_size[4];
+static uint32_t g_skip_shadow_sizes; /* 0: every size from 512 on */
 static uint64_t g_shadow_draws_left_out, g_shadow_mesh_left_out;
-void o2n_nvn_set_skip_shadow(bool on)
+void o2n_nvn_set_skip_shadow(const uint16_t *sizes, uint32_t n)
 {
-    g_skip_shadow = on;
+    if (n > 4u) {
+        n = 4u;
+    }
+    memcpy(g_skip_shadow_size, sizes, n * sizeof(sizes[0]));
+    g_skip_shadow_sizes = n;
+    g_skip_shadow = true;
+}
+
+/* Whether a square depth-only target of this side is one gpu_skip_shadow
+   leaves out. */
+static bool skip_shadow_size(uint32_t side)
+{
+    if (!g_skip_shadow_sizes) {
+        return side >= 512u;
+    }
+    for (uint32_t i = 0; i < g_skip_shadow_sizes; i++) {
+        if (g_skip_shadow_size[i] == side) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* gpu_mesh_thin (o2n/gfx.h): the listed mesh shaders and their n. */
@@ -25449,12 +25471,13 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         rs->last_rt = *r; /* put back after a texture clear */
         rs->have_rt = 1;
         /* gpu_skip_shadow: a shadow map is a depth-only target, square and
-           512 pixels or more on a side (Zelda's are 1000, 1600 and 512 to
-           518; its 256x144 and 284x160 depth passes are not square). */
+           of a size the profile gives (Zelda: 1000; its square 1600 and 512
+           to 518 depth targets of another format hold more than shadows, and
+           water and trees went missing without them in EVT196). */
         rs->shadow_rt = 0;
         if (g_skip_shadow && !r->ncolor && has_depth) {
             const NvnTexHost *sd = nvn_tex_host(r->depth.tex);
-            rs->shadow_rt = sd && sd->width == sd->height && sd->width >= 512u;
+            rs->shadow_rt = sd && sd->width == sd->height && skip_shadow_size(sd->width);
         }
         bw_pass_begin(q);
         for (uint32_t i = 0; i < 9; i++) {
