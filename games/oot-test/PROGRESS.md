@@ -2253,4 +2253,19 @@ the used and total memory the game is told of are that much lower, so the free m
 it sees stays the same. Zelda's profile sets 8, which brings the used memory it is told
 back to about 249 MiB. Everything else is EVT181 (upstream 0.1.5 + Bananza's keys).
 
+**Result.** It boots: the game was told 249 MiB, and the heap is the same as before. No
+crash in some 4,500 frames, until the player closed it. It is not faster, though. On battery
+the forest stretches took 74 to 90 ms a frame; on the charger (GPU at 922 MHz), 55 to 75. The
+GPU is the limit, and Bananza's keys spare the CPU. The mesh draws take 33 to 62 ms of it, and
+the plants alone 14 to 26 ms. Each plant shader has a twin of the same vertices in the depth
+pass, and some in the shadow map: 3 to 13 ms more.
+
+### EVT183 (12-15)
+
+**Change.** The plants are left out. `gpu_skip`, a diagnostic of upstream's, now also leaves
+out mesh draws whose mesh or task shader is listed. Zelda's profile lists the 9 plant shaders
+of the colour pass and their 7 twins in the depth and shadow passes. Grass, bushes and leaves
+are gone, and with them 20 to 37 ms a frame of EVT182's forest stretches. Take the two
+`gpu_skip` lines out of the profile (or `game.ini`) to have them back.
+
 **Result.** Not tested yet.

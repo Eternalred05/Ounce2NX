@@ -1395,6 +1395,13 @@ static bool skip_leaves_out(const NvnReplayState *rs)
     bad("gpu_skip is off, yet a draw was looked up in its list");
     return false;
 }
+static uint64_t g_skip_mesh_left_out, g_skip_left_out;
+static bool skip_shader(NvnShader *s)
+{
+    (void)s;
+    bad("gpu_skip is off, yet a mesh draw was looked up in its list");
+    return false;
+}
 static uint32_t g_gsf_n;
 static bool fold_plan(NvnQueueHost *q, uint32_t prim)
 {

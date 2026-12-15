@@ -2821,6 +2821,7 @@ static uint64_t g_poly_binds, g_poly_fill;
 static uint64_t g_skip_keys[O2N_SKIP_MAX];
 static uint32_t g_skip_n, g_skip_logged;
 static uint64_t g_skip_left_out, g_skip_draws_left_out; /* dispatches, draws */
+static uint64_t g_skip_mesh_left_out; /* mesh draws (EVT183) */
 static bool g_skip_last; /* draw_ready refused the draw for gpu_skip */
 void o2n_nvn_set_skip(const uint64_t *keys, uint32_t n)
 {
@@ -15355,6 +15356,12 @@ static void mb_window_log(uint64_t frames)
         }
     }
     t[at < sizeof(t) ? at : sizeof(t) - 1] = 0;
+    if (g_skip_n) {
+        O2N_INFO("frame pacing: gpu_skip since the start: %lu mesh draws, %lu other draws and %lu "
+                 "dispatches left out",
+                 (unsigned long)g_skip_mesh_left_out, (unsigned long)g_skip_draws_left_out,
+                 (unsigned long)g_skip_left_out);
+    }
     O2N_INFO_LONG("frame pacing: mesh batches (gpu_mesh_batch %s%s): %lu mesh draws in %lu batches, "
                   "%lu mesh draws alone%s",
                   g_mesh_batch_mode == O2N_MESH_BATCH_OFF         ? "off"
@@ -15433,6 +15440,16 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
     /* A task shader runs first (MESH_TASK_*): its compute form and a sane
        payload (a 16-byte header at least, whole words). */
     NvnShader *ts = p->mi.task_i ? p->sh[p->mi.task_i - 1] : NULL;
+    /* gpu_skip: a listed mesh or task shader leaves the mesh draw out, as it
+       does the other draws (draw_ready) and dispatches (EVT183). */
+    if (g_skip_n && (skip_shader(ms) || (ts && skip_shader(ts)))) {
+        if (g_skip_mesh_left_out++ == 0) {
+            O2N_INFO("NVN: gpu_skip: the first mesh draw with a listed mesh shader %016lx is left "
+                     "out",
+                     (unsigned long)ms->key);
+        }
+        return;
+    }
     uint32_t tpw = p->mi.t_payload / 4u;
     if (ts && (!ts->task || p->mi.t_payload < 16u || (p->mi.t_payload & 3u) ||
                !p->mi.t_threads)) {
