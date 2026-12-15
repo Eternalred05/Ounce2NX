@@ -2268,4 +2268,19 @@ of the colour pass and their 7 twins in the depth and shadow passes. Grass, bush
 are gone, and with them 20 to 37 ms a frame of EVT182's forest stretches. Take the two
 `gpu_skip` lines out of the profile (or `game.ini`) to have them back.
 
+**Result.** It crashed some 50 frames into the Sacred Forest Meadow, while the place was
+still loading, so its speed there was not measured. The crash is in the game's own CPU code:
+a data abort at `main+0x1a0c318`. The game walks a list of 16-byte entries and reads a point
+of 32 bytes by the entry's word at +12. The last entry had -1 there, and the read went
+128 GiB past the table. None of the 16 shaders left out writes memory: not the mesh shaders,
+not their task shader `47f9b38490dcf9a2`, not their pixel shaders. The list is not GPU
+output either. So the crash is not tied to the skip for sure. `fourth_core = on` (EVT181)
+also puts game threads on a core of their own, which can bring out a race.
+
+### EVT184 (12-15)
+
+**Change.** EVT183 without Bananza's keys (`fourth_core`, `gpu_present_wait`,
+`gpu_map_quick`): they gave nothing in EVT182, and `fourth_core` is the other suspect of the
+crash. The plants stay left out. If the meadow crashes again, the skip is the cause.
+
 **Result.** Not tested yet.
