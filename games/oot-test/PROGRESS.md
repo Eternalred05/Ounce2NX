@@ -2450,4 +2450,18 @@ list): with the wrapper of the last commit it gave the card's 12 modules byte fo
 wrapper. Registers did not change; local memory stayed or shrank. The hash takes shifts and xors
 only, so the barrier hazard check reads every instruction (46,645, none found).
 
+**Result.** Not played: the player asked for harder cuts first (EVT193).
+
+### EVT193 (12-15)
+
+**Change.** The player: less pretty and steadier, play matters most now. No rain drops (the rain
+mesh 3fa631a86435d3e8 and its twin a667b8bba94befa2, 17 ms a frame in EVT191's rain), no
+acf47e2515a2aad1 (157,000 vertices for 4,300 pixels, seen only in the rain), and no shadows from the
+four mesh shaders that draw only into shadow maps (a8df4b43 the leaves', 3500af98, d4171cf9,
+e8c66728): `gpu_skip`, 20 keys now. Leaves and plants go from 1 in 2 to 1 in 3 (`gpu_mesh_thin`),
+and three more heavy plant shaders with no twin in the logs (f81c2abf8d1249a9, 6a1ceebb6cff56dd,
+e842ebc3779d1d1a) draw 1 in 2: their modules were rebuilt the way EVT192's were, the old wrapper
+first giving the card's byte for byte, with no register or local memory change and no barrier
+hazard (4,941 instructions).
+
 **Result.** Not tested yet.
