@@ -1744,6 +1744,12 @@ bool o2n_game_info_load(O2nGameInfo *gi, const char *path)
             } else if (!gi->memory_budget_bad_line) {
                 gi->memory_budget_bad_line = lineno;
             }
+        } else if (strcmp(key, "memory_used_trim_mib") == 0) {
+            if (parse_u64(val, &u) && u <= 64) {
+                gi->memory_used_trim_mib = (uint32_t)u;
+            } else if (!gi->memory_used_trim_bad_line) {
+                gi->memory_used_trim_bad_line = lineno;
+            }
         } else if (strcmp(key, "memory_pack_burst") == 0) {
             static const char *const k_pb[] = {"off", "on"};
             int i2 = lookup(val, k_pb, 2);

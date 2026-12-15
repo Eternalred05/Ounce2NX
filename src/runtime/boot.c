@@ -2057,6 +2057,10 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
              "off, memory_oom_wait seconds, 0 to 120, memory_pack_card_below MiB, 0 or 96 to 1024",
              O2N_GAME_INFO_NAME, gi->memory_warp_bad_line);
     }
+    if (gi->memory_used_trim_bad_line) {
+        FAIL("%s line %u: memory_used_trim_mib must be MiB, 0 to 64", O2N_GAME_INFO_NAME,
+             gi->memory_used_trim_bad_line);
+    }
     if (gi->memory_budget_bad_line) {
         FAIL("%s line %u: memory_game_budget_mib must be MiB, 0 or 512 to 16384",
              O2N_GAME_INFO_NAME, gi->memory_budget_bad_line);
@@ -3441,6 +3445,12 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                      packer == O2N_PACKER_LZ4 ? packer_key
                      : card_mib               ? "memory_pack_card"
                                               : "memory_oom_wait");
+        }
+        g_o2n_gate.used_trim = (uint64_t)gi->memory_used_trim_mib << 20;
+        if (gi->memory_used_trim_mib) {
+            O2N_INFO("%s: memory_used_trim_mib %u: the used and total memory the game is told "
+                     "of are that much lower (the runtime's own growth)",
+                     O2N_GAME_INFO_NAME, gi->memory_used_trim_mib);
         }
         if (!o2n_commit_start((uint64_t)gi->lazy_heap_mib << 20, shift, alias)) {
             O2N_ERR("lazy memory is not available; the game gets the real heap");

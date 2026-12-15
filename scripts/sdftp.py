@@ -1950,6 +1950,9 @@ def ini_text(profile):
                           ("memory_game_budget_mib", 16384,
                            "MiB the game may map itself before it is told none is free, "
                            "0 for no budget"),
+                          ("memory_used_trim_mib", 64,
+                           "MiB off the used and total memory the game is told of "
+                           "(the runtime's own growth)"),
                           ("memory_backoff_ms", 60000,
                            "How long reclaim packing or service passes that found nothing stay off"),
                           ("gpu_map_headroom_mib", 1024,

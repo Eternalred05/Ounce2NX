@@ -1026,6 +1026,14 @@ typedef struct {
        boot refuses. */
     uint32_t memory_budget_mib;
     uint32_t memory_budget_bad_line;
+    /* memory_used_trim_mib = <MiB>, 0..64 (0, EVT182): the used and total memory
+       the game is told of with lazy memory (GetInfo 6, 7, 21, 22) are that much
+       lower, so the runtime's own growth does not count as the game's. Zelda
+       stops at boot once the used memory it is told passes about 250 MiB, and
+       upstream 0.1.5's runtime holds 7 MiB more than before. An invalid line sets
+       memory_used_trim_bad_line; the boot refuses. */
+    uint32_t memory_used_trim_mib;
+    uint32_t memory_used_trim_bad_line;
     /* gpu_uncached_pools = uncached | cached: how the GPU maps the game's
        GPU-uncached memory pools (O2N_CACHED_POOLS_*). Uncached (the default)
        maps them past the GPU's L2 cache, as asked; cached maps them through

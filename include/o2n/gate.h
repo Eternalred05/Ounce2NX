@@ -106,6 +106,7 @@ typedef struct {
     uint64_t lazy_used7;  /* UsedMemorySize when lazy memory started, + headroom */
     uint64_t lazy_used22; /* UsedNonSystemMemorySize likewise */
     uint64_t own_budget;  /* memory_game_budget_mib in bytes (o2n/membudget.h); 0: none */
+    uint64_t used_trim;   /* memory_used_trim_mib in bytes: off the used and total memory told */
     /* Memory the runtime holds for itself inside the process that the game
        must not count as its own (the video recording buffer): left out of
        UsedMemorySize and UsedNonSystemMemorySize. */

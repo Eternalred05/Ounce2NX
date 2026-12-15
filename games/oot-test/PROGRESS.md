@@ -2237,4 +2237,20 @@ merged program of EVT180, which has not run yet either:
 Bananza's RAM compression stays off: Zelda keeps the fork's LZ4 packing. Most of these
 keys spare the CPU. In the meadow the GPU is the limit, so the gain there may be small.
 
+**Result.** Stopped at boot, before the first picture: svcBreak at `sdk+0x1a5560`
+right after the game read its language file. That is the stop of EVT114. The game
+checks its memory budgets at boot (a function at `main+0x10adb10` looks up `Malloc`,
+`ReservedExtra`, `VirtualAddressMemory`, `Program` and `MountRomCache`). It stops once
+the used memory it is told of (GetInfo 22) passes about 250 MiB: EVT179 told it 250,
+EVT181 257. The runtime merged from upstream 0.1.5 holds 6.2 MB more of its own
+(BSS 19.8 to 26.0 MB: bigger texture and NVN tables), and that counts as the game's.
+The Bananza keys could not be judged.
+
+### EVT182 (12-15)
+
+**Change.** A new `game.ini` key, `memory_used_trim_mib` (0 to 64): with lazy memory,
+the used and total memory the game is told of are that much lower, so the free memory
+it sees stays the same. Zelda's profile sets 8, which brings the used memory it is told
+back to about 249 MiB. Everything else is EVT181 (upstream 0.1.5 + Bananza's keys).
+
 **Result.** Not tested yet.
