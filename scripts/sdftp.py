@@ -1063,6 +1063,7 @@ CHOICE_KEYS = (("gpu_serialize", ("off", "lists", "calls", "queues", "kick", "ow
                ("gpu_dry_fence", ("on", "off")),
                ("gpu_replay_rare", ("on", "off")),
                ("gpu_target_barrier", ("on", "off", "alternate")),
+               ("gpu_skip_shadow", ("off", "on")),
                ("gpu_swapchain_images", ("game", "2", "3", "4")),
                ("gpu_readback", ("off", "on")),
                ("gpu_passthrough_test", ("off", "on")),

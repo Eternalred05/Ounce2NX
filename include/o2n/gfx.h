@@ -476,6 +476,10 @@ void o2n_nvn_set_zcull(uint32_t mode);
    the barrier at a change of render targets after draws the game put no
    barrier behind; alternate switches it at every frame pacing summary. Boot. */
 void o2n_nvn_set_target_barrier(uint32_t mode);
+/* gpu_skip_shadow: draws and mesh draws into a depth-only render target that
+   is square and 512 pixels or more on a side (a shadow map) are left out; the
+   game's clears of it still run. Boot. */
+void o2n_nvn_set_skip_shadow(bool on);
 /* gpu_l2_wait: bit 1 SetReference before each L2 cache flush in a list,
    as the Switch 1 driver sends it at a game barrier; bit 2 also at each
    list's end and before a lone fence, ahead of deko3d's L2 flush after

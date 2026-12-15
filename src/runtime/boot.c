@@ -2126,6 +2126,10 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
         FAIL("%s line %u: gpu_target_barrier must be on, off or alternate", O2N_GAME_INFO_NAME,
              gi->target_barrier_bad_line);
     }
+    if (gi->skip_shadow_bad_line) {
+        FAIL("%s line %u: gpu_skip_shadow must be off or on", O2N_GAME_INFO_NAME,
+             gi->skip_shadow_bad_line);
+    }
     if (gi->l2_wait_bad_line) {
         FAIL("%s line %u: gpu_l2_wait must be off, barriers or lists", O2N_GAME_INFO_NAME,
              gi->l2_wait_bad_line);
@@ -3200,6 +3204,12 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
                      ? "alternate (the barrier at a change of render targets the game put none "
                        "before goes on and off at every frame pacing summary)"
                      : "off (no barrier at a change of render targets the game put none before)");
+    }
+    if (gi->skip_shadow) {
+        o2n_nvn_set_skip_shadow(true);
+        O2N_INFO("%s: gpu_skip_shadow: draws into square depth-only targets of 512 pixels or more "
+                 "(shadow maps) are left out",
+                 O2N_GAME_INFO_NAME);
     }
     if (gi->zcull) {
         o2n_nvn_set_zcull(gi->zcull);

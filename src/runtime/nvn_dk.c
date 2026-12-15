@@ -2846,6 +2846,14 @@ static bool skip_shader(NvnShader *s)
     return s->skip == 2;
 }
 
+/* gpu_skip_shadow (o2n/gfx.h): draws into shadow maps are left out (EVT196). */
+static bool g_skip_shadow;
+static uint64_t g_shadow_draws_left_out, g_shadow_mesh_left_out;
+void o2n_nvn_set_skip_shadow(bool on)
+{
+    g_skip_shadow = on;
+}
+
 /* gpu_mesh_thin (o2n/gfx.h): the listed mesh shaders and their n. */
 static uint64_t g_thin_keys[64];
 static uint8_t g_thin_by[64];
@@ -12348,6 +12356,12 @@ static bool draw_ready(NvnQueueHost *q, uint32_t prim)
         g_bisect_left_out++;
         return false;
     }
+    if (q->rs.shadow_rt) {
+        if (g_shadow_draws_left_out++ == 0) {
+            O2N_INFO("NVN: gpu_skip_shadow: the first draw into a shadow map is left out");
+        }
+        return false;
+    }
     vtx_check(q);
     g_skip_last = false;
     if (g_skip_n && skip_leaves_out(&q->rs)) {
@@ -15388,6 +15402,11 @@ static void mb_window_log(uint64_t frames)
                  (unsigned long)g_skip_mesh_left_out, (unsigned long)g_skip_draws_left_out,
                  (unsigned long)g_skip_left_out);
     }
+    if (g_skip_shadow) {
+        O2N_INFO("frame pacing: gpu_skip_shadow since the start: %lu draws and %lu mesh draws into "
+                 "shadow maps left out",
+                 (unsigned long)g_shadow_draws_left_out, (unsigned long)g_shadow_mesh_left_out);
+    }
     O2N_INFO_LONG("frame pacing: mesh batches (gpu_mesh_batch %s%s): %lu mesh draws in %lu batches, "
                   "%lu mesh draws alone%s",
                   g_mesh_batch_mode == O2N_MESH_BATCH_OFF         ? "off"
@@ -15474,6 +15493,10 @@ static void mesh_draw(NvnQueueHost *q, const RecMeshDraw *r)
                      "out",
                      (unsigned long)ms->key);
         }
+        return;
+    }
+    if (rs->shadow_rt) {
+        g_shadow_mesh_left_out++; /* gpu_skip_shadow */
         return;
     }
     uint32_t tpw = p->mi.t_payload / 4u;
@@ -25425,6 +25448,14 @@ static inline __attribute__((always_inline)) void replay_rec(void *ctx, uint32_t
         }
         rs->last_rt = *r; /* put back after a texture clear */
         rs->have_rt = 1;
+        /* gpu_skip_shadow: a shadow map is a depth-only target, square and
+           512 pixels or more on a side (Zelda's are 1000, 1600 and 512 to
+           518; its 256x144 and 284x160 depth passes are not square). */
+        rs->shadow_rt = 0;
+        if (g_skip_shadow && !r->ncolor && has_depth) {
+            const NvnTexHost *sd = nvn_tex_host(r->depth.tex);
+            rs->shadow_rt = sd && sd->width == sd->height && sd->width >= 512u;
+        }
         bw_pass_begin(q);
         for (uint32_t i = 0; i < 9; i++) {
             const RecTarget *bt =

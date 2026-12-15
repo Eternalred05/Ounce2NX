@@ -1409,6 +1409,9 @@ static uint32_t mesh_thin_of(const NvnShader *s)
     bad("gpu_mesh_thin is off, yet a mesh draw was looked up in its list");
     return 0u;
 }
+/* gpu_skip_shadow is off: the model binds no shadow map (rs->shadow_rt stays 0). */
+static bool g_skip_shadow;
+static uint64_t g_shadow_draws_left_out, g_shadow_mesh_left_out;
 static uint32_t g_gsf_n;
 static bool fold_plan(NvnQueueHost *q, uint32_t prim)
 {

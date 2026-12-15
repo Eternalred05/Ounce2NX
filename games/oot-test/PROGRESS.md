@@ -2496,4 +2496,25 @@ the rain drops, acf47e25 and the two shadow-map-only mesh shaders out as in EVT1
 `gpu_mesh_thin` is not used any more; 066f5daf and 3500af98 (the 284x160 pass) draw everything
 again. Same fix pack as EVT193.
 
+**Result.** No plants anywhere, and the player finds it a fair cut for play. The desert keeps
+the 60 fps limit; Kakariko went from 55 to 63 ms a frame to 49 to 52 (GPU busy 48.6 to 51.4 ms).
+Where those go, by pass: the two main scene passes take 31 ms with about 1,150 draws each (the
+town's houses, walls, people and objects; 175 and 54 shader pairs), the shadow maps about 3 ms,
+transparencies and effects about 3, clears and copies 3 to 5. The terrain's mesh shader
+(101ecb32) shows 6 ms a frame, but its pixel shader is tiny (91 lines, 2 texture reads) and all
+the mesh draws drawn alone take 2.6 ms a frame together: the 6 ms is mostly queue 1 waiting there.
+Queue 1 was held 10.9 ms a frame at waits, 9.3 of them for queue 2, the compute queue (the GPU runs
+one queue at a time). EVT180's timed frame had about 13 ms of compute there: light lists 2.7, an
+unnamed 64x64 dispatch (292c4efd) 3.3 plus four after it 1.9, fog 2.4, six small 32x32 ones 1.4.
+Few shaders draw only into the shadow maps (1 ms in Kakariko): the others draw the scene as well.
+
+### EVT196 (12-15)
+
+**Change.** `gpu_skip_shadow` (new, [engine switches](../../docs/engine-switches.md)): every draw
+and mesh draw into a depth-only render target that is square and 512 pixels or more on a side is
+left out. Those are Zelda's shadow maps (1000x1000, 1600x1600, 512 to 518); its 256x144 and
+284x160 depth passes are not square and stay. The game's clears still run, so nothing is in shadow.
+For the next cut, the player holds the D-pad's left and down in Kakariko: that frame is timed with
+every queue's work (`gpu_queue_times` is on), which names what the compute queue spends there.
+
 **Result.** Not tested yet.
