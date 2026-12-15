@@ -2366,7 +2366,11 @@ render targets with none between. The meadow has 4.6 ms outside the passes.
 report each, so one run in Lake Hylia compares both. Also the ivy comes back (`edeefae4c37b0257`
 with its depth, `a934ed1af79131cc`).
 
-**Result.** Not tested yet.
+**Result.** On battery (handheld, GPU at 614 MHz, texture_size 512, fps_limit 60), over the
+windows slower than 25 ms: 45.6 ms a frame between presents. The GPU was busy for 44 to 63 ms of
+the 56 to 67 ms windows: the GPU is what holds it back. Vertex shaders took 14.0 ms a frame, the
+emulated mesh shaders 10.4 ms, the 569x320 colour pass 17 ms. The barrier's on and off windows
+were in different places, so they say nothing about it.
 
 ### EVT189 (12-15)
 
@@ -2381,5 +2385,25 @@ can take a considerable downgrade. Four switches the profile already had go furt
 - `gpu_mesh_light = off`: no clear gain since EVT178.
 
 `gpu_target_barrier` still alternates, as in EVT188.
+
+**Result.** On battery, same settings, the same table: 38.6 ms a frame between presents (EVT188:
+45.6), vertex shaders 11.7 ms a frame (14.0), mesh shaders 9.4 ms (10.4), the colour pass 16.0 ms
+(17). The slowest place (frames 7045 to 7284) still took 84 ms a frame, with the GPU busy 63 ms.
+
+### EVT190 (12-15)
+
+**Change.** EVT189 with a new fix pack: 16 of the colour pass's dearest pixel shaders compiled again
+with fewer registers, so more groups of them run at once (`games/oot-test/ps-maxregs.txt`: at most
+128, or 102 for those that had 103 to 128; they came out at 82 to 110, with 2 to 5.5 KiB of local
+memory a warp). Each was first rebuilt byte for byte from its source with the compiler that made the
+card's module, then again with the cap. The six dearest of all were reordered at the binary level in
+EVT168 and stay as they are. No register hazard was found in the new modules.
+
+The shader build is one step now. `tools/shaders/o2n_shbuild.py --profile games/oot-test` (and the
+desktop app's Shader pack step) reads `games/oot-test/shaders.ini` and builds the task and mesh
+shaders too, in the forms the runtime draws with, with the pack's scratch cap (without it the game
+stops at boot) and the register caps above. The uam changes of EVT168 to EVT172 (`--o2n-fast`, the
+loads of `flat_raw`) are in `tools/shaders/uam/o2n-uam.patch` now: before, they were only in the
+compiler of our own builds, and a pack built from the repository could not build the plants.
 
 **Result.** Not tested yet.
