@@ -2367,3 +2367,19 @@ report each, so one run in Lake Hylia compares both. Also the ivy comes back (`e
 with its depth, `a934ed1af79131cc`).
 
 **Result.** Not tested yet.
+
+### EVT189 (12-15)
+
+**Change.** Speed before picture: on battery the GPU is the whole bottleneck, and a Switch 1 player
+can take a considerable downgrade. Four switches the profile already had go further:
+
+- `gpu_light_cap = 4`: a pixel takes at most four of its cluster's lights; the light-loop pixel
+  shaders are the dearest of the colour pass.
+- `gpu_probe_every = 12`: a face of the environment map in one frame of twelve (was four); a face
+  costs 4 to 6 ms on battery. Reflections and ambient light follow the camera in about 3.5 s.
+- `gpu_fog_grid = 50`: the fog volumes on a quarter of the game's cells (was half).
+- `gpu_mesh_light = off`: no clear gain since EVT178.
+
+`gpu_target_barrier` still alternates, as in EVT188.
+
+**Result.** Not tested yet.
