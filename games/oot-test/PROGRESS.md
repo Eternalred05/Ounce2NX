@@ -2464,4 +2464,21 @@ e842ebc3779d1d1a) draw 1 in 2: their modules were rebuilt the way EVT192's were,
 first giving the card's byte for byte, with no register or local memory change and no barrier
 hazard (4,941 instructions).
 
+**Result.** Handheld, texture_size 128, fourth_core on. Up to 60 fps in the desert by the Spirit
+Temple, 17 to 48 ms a frame over the log's windows, but important things were no longer drawn and
+the plants looked worse. Two mistakes in the lists: d4171cf9 and e8c66728 draw into the scene's
+own 569x320 depth as well as into the shadow map, so they are not shadows only; f81c2abf draws in
+the main pass with five pixel shaders (materials) and e842ebc3 with one of its own, so they are
+object shaders, not plants, and drawing half their workgroups left half of those objects out.
+Taking a pass's target and size from the log's per-shader lines first would have shown it.
+
+### EVT194 (12-15)
+
+**Change.** Back to what is surely rain, plants or a shadow map. `gpu_skip`: the rain drops
+(3fa631a8 + a667b8bb), acf47e25 (rain only) and the two mesh shaders that draw only into the
+1000x1000 shadow map (a8df4b43, 6a1ceebb). `gpu_mesh_thin = 2`: the leaves and plants with their
+twins (fed302d7 + d98076e4, edeefae4 + a934ed1a) and 066f5daf with its 284x160 depth pass
+3500af98. d4171cf9, e8c66728, f81c2abf and e842ebc3 draw everything again. Same fix pack as
+EVT193: a rebuilt module with no `gpu_mesh_thin` line draws all its workgroups.
+
 **Result.** Not tested yet.
