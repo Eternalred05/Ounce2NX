@@ -132,7 +132,13 @@ The desktop app does not make all of these files yet. From your own dump:
    result.
 2. The shader pack: the complete extraction and build
    ([docs/usage.md](../../docs/usage.md#shader-pack)), not selected shader
-   archives.
+   archives. `xlate-host.json` here holds the translator's answers for this
+   game, and `o2n_shbuild.py --profile games/oot-test` (and the desktop
+   app's build, which passes the profile) reads it by itself:
+   `QueryHostRawWindow` false keeps raw global memory on the patched uam's
+   `o2nGlobal*` intrinsics and the runtime's compact table, as on this
+   fork before upstream's raw window (0.1.5), which the other games use.
+   The mesh shader build below needs those shaders.
 3. The mesh and task shaders: `tools/shaders/o2n_meshbuild.py` with
    `--indexed-vs` and `--direct-out`.
 4. The shader fix pack, from shaders the console dumps while the game runs.
