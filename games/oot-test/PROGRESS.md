@@ -2188,3 +2188,22 @@ What the two logged runs at 30 say (GPU at 922 MHz):
 
 The work pauses here. To go on: one run with `log_level = info`, `fps_limit = 60`, in
 the meadow, at the same GPU clock as EVT178's 70 to 74 ms.
+
+### EVT180 (12-15)
+
+**Change.** The fork on top of [upstream's 0.1.5](https://github.com/traumzip/Ounce2NX)
+(traumzip's work: Bananza, RAM compression, the fourth CPU core and much more), in the
+branch `upstream-0.1.5`. Zelda keeps the fork's own ways where both sides built the same
+thing: the LZ4 memory packing (its profile has `memory_pack = on`, so upstream's RAM
+compression and its extra threads stay off), the raw-address table for its shaders
+(`xlate-host.json`), and its render conditions. The card keeps EVT179's fix pack.
+- `game.ini` from the branch's `sdftp.py` had `gpu_zcull` twice, and lacked the
+  temporary storage the game mounts at boot (the card had that line by hand). Both are
+  put right: one `gpu_zcull`, which also takes upstream's `all` and `main`, and
+  `temporary_storage` from the profile's `temporary_storage_size`.
+
+What to look at: the memory checks at boot pass, no crash when memory runs short,
+the forest's ground textures (EVT178) stay right, no black frames, and the frame times
+against EVT179's.
+
+**Result.** Not tested yet.

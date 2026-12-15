@@ -707,14 +707,15 @@ def read_tiled_cache(path):
 
 
 def read_zcull(path):
-    """The profile's 'gpu_zcull = on|off' value, or None."""
+    """The profile's 'gpu_zcull = all|main|off|on' value, or None (o2n/config.h: all and on
+    are the same, main keeps it on the queue that presents only)."""
     lines = read_key_lines(path, "gpu_zcull")
     if not lines:
         return None
     at, v = lines[-1]
     v = v.strip()
-    if v not in ("on", "off"):
-        die("%s: gpu_zcull must be on or off" % at)
+    if v not in ("all", "main", "off", "on"):
+        die("%s: gpu_zcull must be all, main, off or on" % at)
     return v
 
 
@@ -1044,7 +1045,6 @@ CHOICE_KEYS = (("gpu_serialize", ("off", "lists", "calls", "queues", "kick", "ow
                ("gpu_kick_split", ("on", "off")),
                ("gpu_dry_fence", ("on", "off")),
                ("gpu_replay_rare", ("on", "off")),
-               ("gpu_zcull", ("all", "main", "off")),
                ("gpu_target_barrier", ("on", "off", "alternate")),
                ("gpu_swapchain_images", ("game", "2", "3", "4")),
                ("gpu_readback", ("off", "on")),
@@ -1898,6 +1898,12 @@ def ini_text(profile):
         info += "# Whether the game's tiled cache actions reach the GPU (docs/profile.md).\n"
         info += "gpu_tiled_cache = %s\n" % tc
         print("game.ini: gpu_tiled_cache = %s" % tc)
+    ts = int(str(prof.get("temporary_storage_size") or 0), 0)
+    if ts:
+        info += ("# nn::fs temporary storage the runtime makes before game entry (the game mounts\n"
+                 "# it at boot): the profile's temporary_storage_size, also in the title's NACP.\n")
+        info += "temporary_storage = 0x%x\n" % ts
+        print("game.ini: temporary_storage = 0x%x" % ts)
     zc = read_zcull(profile)
     if zc:
         info += "# Whether the game's queues use the GPU's Zcull (o2n/config.h).\n"
