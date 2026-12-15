@@ -2283,4 +2283,31 @@ also puts game threads on a core of their own, which can bring out a race.
 `gpu_map_quick`): they gave nothing in EVT182, and `fourth_core` is the other suspect of the
 crash. The plants stay left out. If the meadow crashes again, the skip is the cause.
 
+**Result.** No crash: the Sacred Forest Meadow, two ocarina warps, and the player closed it
+after some 10,200 frames. So `fourth_core` was the likely cause of EVT183's crash, not the
+skip. On the charger (GPU at 922 MHz) almost every place ran at 30 fps:
+
+| On the charger | ms a frame | GPU, ms |
+|---|---|---|
+| EVT182, forest places | 55 to 75 | 53 to 75 |
+| EVT184, the same kind of places | 27 to 37 | 15 to 39 |
+| EVT184, Kakariko graveyard (rain) | 61 | 55 |
+
+The graveyard is GPU-bound too, with no single cost: the two colour passes 19 ms, the
+rain's mesh draw (`3fa631a86435d3e8`) 3.4 ms, the shadow maps 3.6 ms, an environment map
+face 5.8 ms in one frame of four. The service spent 1.4 ms a frame on textures there.
+
+The plants showed as white, glowing shapes in the meadow (the player's print and the pass
+mosaic). The depth pass still drew some plants: `65a079a285d693a0` draws `eb021183bf9b0092`'s
+in it, with a vertex count within 0.1% of theirs, which the pairing by equal counts missed.
+That depth stayed with no colour over it, and the light passes lit it as an open surface.
+
+<p><img src="../../docs/zelda-evt/evt184.jpg" width="480" alt="EVT184"><br><em>On the charger: the Sacred Forest Meadow with the plants left out. The plants whose depth was still drawn show as white shapes.</em></p>
+
+### EVT185 (12-15)
+
+**Change.** Two more mesh shaders are left out: `65a079a285d693a0` (the plants' depth, above)
+and `a8df4b4354adef06` (plant depth in the shadow map, with the same depth-only pixel shader as
+`d98076e4148db34f`).
+
 **Result.** Not tested yet.
