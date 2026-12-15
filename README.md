@@ -36,7 +36,7 @@ tested build is EVT178 (2026-12-14).
 - **Memory:** since EVT173 the game drops the scenes it has left. A long run
   through two temples, with a warp by ocarina, ended with memory to spare.
 - **Does not work yet:** the Sacred Forest Meadow is slow, and its picture
-  still has defects (EVT179 works on the speed, not measured yet; EVT182 brings upstream's 0.1.5 and Bananza's keys, no faster; EVT184 leaves out the plants: 30 fps on the charger in most places; EVT185 fixes their white shapes, not tested yet). The Temple of
+  still has defects (main is on upstream's 0.1.5 since EVT180; EVT184 leaves out the plants: 30 fps on the charger in most places; EVT185 fixes their white shapes, not tested yet). The Temple of
   Time stopped for up to 2.6 s at times (EVT175 has a fix, not tried there yet).
   A texture flickers now and then.
 - **By hand:** the desktop app does not make all of its files yet.
@@ -143,7 +143,9 @@ Nintendo. Game names belong to their owners.
 - [traumzip](https://github.com/traumzip): Ounce2NX itself, which this
   fork builds on; the Zelda port also takes the shader packs' unbuffered
   reads and the log's larger buffer from 0.1.4
-  ([5afa1fe](https://github.com/traumzip/Ounce2NX/commit/5afa1fe))
+  ([5afa1fe](https://github.com/traumzip/Ounce2NX/commit/5afa1fe)); since
+  EVT180 main is built on 0.1.5, merged whole, and the Zelda profile uses its
+  `gpu_skip` diagnostic, extended to mesh draws, to leave out the plants (EVT183)
 - [P4rfa1t](https://github.com/P4rfa1t/Ounce2NX): the shader compiler's
   products by negative constants
   ([7749df3](https://github.com/P4rfa1t/Ounce2NX/commit/7749df3b493be0c4cd6a09cf1158491cd26d917b)),

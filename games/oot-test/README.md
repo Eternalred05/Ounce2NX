@@ -6,8 +6,8 @@ screenshots, is in [PROGRESS.md](PROGRESS.md).
 
 ## Where it stands
 
-Latest tested build: **EVT179** (`0.1.129-evt179`, 2026-12-15, run as EVT180's test):
-[what came out](PROGRESS.md#evt180-12-15). Rows marked
+Latest tested build: **EVT184** (`0.1.134-evt184`, 2026-12-15, on upstream's 0.1.5, on the charger):
+[what came out](PROGRESS.md#evt185-12-15). Rows marked
 with another build were last measured in that one.
 
 | What | State |
@@ -15,6 +15,8 @@ with another build were last measured in that one.
 | Boot, title, movies, HD Rumble | Works |
 | New save and existing save | Works |
 | Menus | Works, with the right picture |
+| Plants (grass, bushes, leaves) | Left out on purpose since EVT183, for speed. EVT184 still drew some as white shapes; EVT185 leaves those out too |
+| Most places, on the charger (GPU at 922 MHz) | 27 to 37 ms a frame, 30 fps (EVT184); 55 to 75 before (EVT182). The Kakariko graveyard in the rain: 61 ms |
 | Picture in play | In the temples whole and clean: no black blink in 4461 frames (EVT167). A texture flickers now and then. In the Sacred Forest Meadow many leaves are missing and the sky glows through (EVT176). EVT177 brought most of them back, with defects left. EVT178 also corrects textures there; nobody has looked at that closely yet |
 | Rooms of the Spirit Temple, on battery | 40 to 50 ms a frame, 20 to 24 fps (EVT167) |
 | Entrance hall of the Spirit Temple, on battery | 61 ms a frame, about 16 fps (EVT167) |
