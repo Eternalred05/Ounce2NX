@@ -2406,4 +2406,17 @@ stops at boot) and the register caps above. The uam changes of EVT168 to EVT172 
 loads of `flat_raw`) are in `tools/shaders/uam/o2n-uam.patch` now: before, they were only in the
 compiler of our own builds, and a pack built from the repository could not build the plants.
 
+**Result.** On battery, but in other places than EVT189's and with texture_size 256: 53.6 ms a
+frame over the windows slower than 25 ms (EVT189: 38.6), slower to the player. Most of the run
+was Kakariko in the rain, never measured on battery before: 100 to 105 ms a frame, the GPU busy
+104 ms, the rain's one mesh draw (3fa631a86435d3e8, 166,000 vertices) 18 to 20 ms of it. Of the 16
+new shaders only three were drawn in both runs, too few to tell. What the run did show is the
+target barrier: the windows with it on took 53 to 70 ms a frame and the ones right after, with it
+off, 31 to 35.
+
+### EVT191 (12-15)
+
+**Change.** EVT189 with `gpu_target_barrier = off`, and EVT179's fix pack back on the card
+(EVT190's 16 capped shaders out until a run shows them better). One change against EVT189.
+
 **Result.** Not tested yet.
