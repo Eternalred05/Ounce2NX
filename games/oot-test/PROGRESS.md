@@ -2481,4 +2481,19 @@ twins (fed302d7 + d98076e4, edeefae4 + a934ed1a) and 066f5daf with its 284x160 d
 3500af98. d4171cf9, e8c66728, f81c2abf and e842ebc3 draw everything again. Same fix pack as
 EVT193: a rebuilt module with no `gpu_mesh_thin` line draws all its workgroups.
 
+**Result.** Handheld, texture_size 128, fourth_core on. The desert is fine now (16.6 to 17.5 ms
+a frame, the 60 fps limit, over four windows); 28 to 41 ms elsewhere. Kakariko stays slow: 55 to
+63 ms a frame, 57 to 61 ms of it on the GPU, and the plants looked wrong. In two prints 0.2 s apart
+with Link standing still, different tufts are drawn: which workgroups `gpu_mesh_thin` keeps follows
+the task workgroups' order, and that order changes from frame to frame. Drawn 1 in 2, the four
+plant shaders still took 10 to 12 ms a frame in Kakariko (fed302d7 4 ms, edeefae4 2.5,
+a934ed1a 2 to 2.7, d98076e4 1.2 to 2.2); the rest is the town itself, many small draws of 1 to 2 ms.
+
+### EVT195 (12-15)
+
+**Change.** No plants: fed302d7 + d98076e4 and edeefae4 + a934ed1a join `gpu_skip`, which keeps
+the rain drops, acf47e25 and the two shadow-map-only mesh shaders out as in EVT194.
+`gpu_mesh_thin` is not used any more; 066f5daf and 3500af98 (the 284x160 pass) draw everything
+again. Same fix pack as EVT193.
+
 **Result.** Not tested yet.
