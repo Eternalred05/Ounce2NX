@@ -38,7 +38,7 @@ Status: **ready** (branch made, waiting for a console test), **tested** (PR can 
 | 4 | Pinned threads | A thread the kernel pins (svc 0x36) may call almost no SVC; the runtime's wait moves outside the exception (`tests/status_locks.c`). Stops "Undefined System Call" kills. | EVT43-44, EVT169 | not needed: v0.1.5 has its own fix (`pinfault.c`); the status lines' locks it showed are open as [#87](https://github.com/traumzip/Ounce2NX/pull/87) |
 | 5 | Leave the runtime's own memory out | Lazy memory leaves the runtime's own use out of the used and total memory the game is told (from WhiteCoreWebUI's fork). Games that check their budget at boot see only their own. Ask WhiteCoreWebUI whether they want to send it. | EVT199 | later |
 | 6 | Copy engine ordering | Copy-engine work is ordered against the 3D work around it, so a copy cannot land under a draw that reads it. | EVT125, EVT141 | open: [#86](https://github.com/traumzip/Ounce2NX/pull/86), with `gpu_copy_sync` |
-| 7 | Conditional rendering on the GPU | NVN conditional rendering is done on the GPU instead of the CPU. | EVT126, EVT137-138 | later |
+| 7 | Conditional rendering on the GPU | NVN conditional rendering is done on the GPU instead of the CPU. | EVT126, EVT137-138 | open: [#92](https://github.com/traumzip/Ounce2NX/pull/92), with `gpu_cond_wait` |
 | 8 | Command memory from the game's request | deko3d queue command memory is sized from what the game asks for, and a queue's ring spills when its GPU is held. | EVT112, EVT116, EVT132-133, EVT149 | open: [#88](https://github.com/traumzip/Ounce2NX/pull/88) (channel ring, queue memory), [#89](https://github.com/traumzip/Ounce2NX/pull/89) (ring spill) |
 
 ### Switches, off unless a profile sets them
@@ -50,7 +50,7 @@ Each is documented in `docs/engine-switches.md`, with host tests in `tests/test_
 | 9 | Handheld settings when docked | `game_mode = handheld` | EVT166 | open: [#78](https://github.com/traumzip/Ounce2NX/pull/78) |
 | 10 | Priority after a graphics wait | `caller_priority` | EVT168 | open: [#79](https://github.com/traumzip/Ounce2NX/pull/79) |
 | 11 | Convert textures at their bind | `tex_bind_convert` (found by WhiteCoreWebUI) | EVT178 | open: [#81](https://github.com/traumzip/Ounce2NX/pull/81) |
-| 12 | Copy and compute waits | `gpu_compute_wait`; `gpu_cond_wait` goes with #7 and `gpu_copy_sync` with #6, which they need | EVT135-141 | `gpu_compute_wait` open: [#82](https://github.com/traumzip/Ounce2NX/pull/82); the other two later |
+| 12 | Copy and compute waits | `gpu_compute_wait`; `gpu_cond_wait` goes with #7 and `gpu_copy_sync` with #6, which they need | EVT135-141 | `gpu_compute_wait` [#82](https://github.com/traumzip/Ounce2NX/pull/82), `gpu_copy_sync` [#86](https://github.com/traumzip/Ounce2NX/pull/86), `gpu_cond_wait` [#92](https://github.com/traumzip/Ounce2NX/pull/92) |
 | 13 | Mesh draw cuts | `gpu_mesh_task_args`, `gpu_mesh_indexed`, `gpu_mesh_cull`, `gpu_mesh_batch` (one PR each; check which games use mesh shaders) | EVT130-177 | later |
 | 14 | Pass timing | `gpu_draw_timing`, `gpu_queue_times` (one PR each) | EVT118, EVT168 | open: [#83](https://github.com/traumzip/Ounce2NX/pull/83), [#84](https://github.com/traumzip/Ounce2NX/pull/84) |
 
