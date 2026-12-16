@@ -2616,4 +2616,30 @@ setting (with HandheldAggressive) is about half of them already; Graveyard, Hyru
 Zora places set their own too, which stay. These are the objects Hookshot's Foliage distance slider
 scales every frame (host/oot_gfx.c, from hotoni's Graphics-Menu); there the defaults are enough.
 
+**Result.** Kakariko, handheld on battery, Object detail at Lowest and Foliage distance at Quarter
+(Half had felt slow): 63 to 100 ms a frame. The colour pass 26.6 ms (14 of it mesh draws), the
+prepass 12.5. The plants (edeefae4 + a934ed1a) still drew 79,000 vertices each, 8.5 ms a frame;
+the leaves 41,600. In the player's two prints the canal by the windmill has no water and the tree
+before the windmill has no leaves. The water came back with Object detail at Lower (EVT200), so
+Lowest most likely takes some models to a level that draws nothing; the tree may be either row.
+Use Lower and Game's choice until that is sorted out.
+
+### EVT202 (12-16)
+
+**Change.** The plants and ivy (edeefae4 + a934ed1a) are left out again; the trees' leaves stay.
+Foliage distance defaults to Game's choice. Profile only.
+
 **Result.** Not tested yet.
+
+## Where this stands (12-16)
+
+The research ideas of this fork are done for now. Kakariko on battery takes 60 ms or more a frame
+of GPU time, spread over about a thousand draws a pass and the emulated mesh shaders; no single cut
+of EVT183 to EVT202 changed that. What is left, untried:
+
+- The vertex shaders' raw memory reads still search the compact table; the mesh and task shaders
+  use the chunk index since EVT172 (`--flat-raw`). Giving the vertex shaders the same could cut the
+  cost of the non-mesh draws (about 15 ms a frame in Kakariko), by an amount not measured.
+- The foliage distances of scenes that set their own (LodSetting_hh in their ResFoliageScene file)
+  and the grass density (+0x68 of the foliage object, 50.0) are not reached by EVT201's patches.
+- The depth prepass cannot simply go (EVT200's notes).
