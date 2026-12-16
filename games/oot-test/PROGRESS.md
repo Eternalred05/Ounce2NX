@@ -2544,9 +2544,7 @@ nearest knobs. Up to EVT197 the game drew its scene at 569x320 inside the 1280x7
 questions: does the scene follow the smaller sizes down, what does that give in fps, and does the
 picture still fill the screen. Only the profile changed: no new runtime, title or shader pack.
 
-**Result.** Not tested yet.
-
-The console run (frames 1-4216, handheld, GPU at 614 MHz): the scene followed the smaller size
+**Result.** The console run (frames 1-4216, handheld, GPU at 614 MHz): the scene followed the smaller size
 down, 427x240 in every summary after the first (569x320 up to EVT197). It did not get faster in
 play: 32 to 52 ms between presents in the busy summaries, with the GPU busy 22 to 43 ms a frame,
 as before. The mesh shaders alone took about 10 ms a frame (7821 batched mesh draws at 471 us and
@@ -2563,5 +2561,31 @@ switch1-4gb fork, 2e96055). The game then sees only its own use, as on a Switch 
 memory it is told stays the same. `memory_used_trim_mib` goes back to 0: with the fixed 8 MiB,
 any growth of the runtime before the game sizes its heap could stop the boot again (WhiteCoreWebUI
 needed 64 with his own changes). The sizes stay as in EVT198.
+
+**Result.** Not tested yet.
+
+### EVT200 (12-16)
+
+**Change.** Two things, in the profile only (no new runtime, title or shader pack):
+- The leaves and plants are drawn again (fed302d7 + d98076e4, edeefae4 + a934ed1a, left out
+  since EVT195): the trees were bare without them. The rain, acf47e25, the grass of EVT183 and
+  the shadow-map-only mesh shaders stay out.
+- The Object detail row (new, `asm/80-object-detail.s`): Game's choice, Lower (default) or
+  Lowest. Models take their coarser levels from half or a quarter of the distance: the start
+  distance coefficient of each model (LodStartDistCoefForConsole, +0x44 of its model info) is
+  scaled where the game's eight inlined level picks read it. The sites are those of Hookshot's
+  Object detail slider (`nx2/oot_gfx.py`, from hotoni's Graphics-Menu), which raises it for more
+  detail; their words match this dump. The distance where a model reaches its last level is left
+  alone, so nothing is hidden sooner.
+
+Why not the depth prepass. The frame's passes (EVT198's log): the prepass draws about 960 draws
+into the scene's depth (3305) with depth written; the game copies that depth (3931) for the colour
+pass, which repeats the draws with an equal test and no depth write. Between the two, the light
+volumes and shadow masks test against 3305 (the 0x25 target), the 213x120 and 106x60 passes
+read it, and after the colour pass the transparencies test and write 3305 again. Without the
+prepass all of those read an empty depth, and the equal test is what keeps out the geometry
+that EVT144's `lequal` drew as black boxes. Its depth-only draws (vertex shader ab00a715 with
+the empty pixel shader 00ce4088, and the mesh shaders with ea1bf96b) took about 5.6 ms of
+EVT198's timed frame.
 
 **Result.** Not tested yet.
