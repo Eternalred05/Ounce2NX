@@ -24,7 +24,7 @@ The desktop app shows experimental games. To hide them, set
 ## Zelda: Ocarina of Time (this fork)
 
 This fork works toward the Switch 2's Zelda: Ocarina of Time. Status on
-2026-12-16 (EVT202):
+2026-12-16 (EVT203):
 
 - **Works:** the game boots, plays its movies, loads saves and plays. The
   menus and the 3D picture are right; `language = pt-BR` in its game.ini
@@ -35,7 +35,9 @@ This fork works toward the Switch 2's Zelda: Ocarina of Time. Status on
   MHz) temples and the desert reach 20 to 60 fps, but Kakariko takes 60 ms
   or more a frame. The cost is spread over about a thousand draws a pass and
   the emulated mesh shaders, not the pixels: a smaller picture (EVT198) gave
-  nothing.
+  nothing. The vertex and pixel shaders with raw memory reads save 3.5 to 5
+  ms a frame with the mesh shaders' quicker reads (EVT203: a fix pack from
+  `tools/shaders/o2n_rawflat.py`), not enough to feel.
 - **Cut for speed:** grass, plants and ivy, rain, the 1000x1000 shadow maps;
   fewer lights, fog cells and environment map faces. The trees' leaves are
   drawn. The settings app has Object detail and Foliage distance rows

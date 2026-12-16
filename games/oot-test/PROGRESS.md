@@ -2631,15 +2631,28 @@ Foliage distance defaults to Game's choice. Profile only.
 
 **Result.** Not tested yet.
 
+### EVT203 (12-16)
+
+**Change.** The vertex and pixel shaders with raw memory reads get the mesh shaders' `flat_raw`
+(EVT172) over EVT164's `compact_raw`: their loads go out without waiting on the test of the one
+before. New tool, `tools/shaders/o2n_rawflat.py`: it rebuilds them from a work dir into a fix pack
+over the card's. 119 of the shaders Kakariko loads (69 vertex, 50 pixel) were on the card for the
+run; the tool also takes a 120th that the run's list missed (5ad65c0e, pixel). Their entries: 13.0
+MB down to 11.7 MB. Same runtime (EVT199 NSP), same profile.
+
+**Result**, on battery, Kakariko: the picture is as before. The rebuilt shaders' vertices cost 0.17
+to 0.22 us each, 0.25 to 0.26 before, in every window of the log: 3.5 to 5 ms of a 60 to 80 ms
+frame. Not felt in play. The waits were part of their cost; most of it is the reads themselves and
+the rest of the frame.
+
 ## Where this stands (12-16)
 
 The research ideas of this fork are done for now. Kakariko on battery takes 60 ms or more a frame
 of GPU time, spread over about a thousand draws a pass and the emulated mesh shaders; no single cut
-of EVT183 to EVT202 changed that. What is left, untried:
+of EVT183 to EVT203 changed that. What is left, untried:
 
-- The vertex shaders' raw memory reads still search the compact table; the mesh and task shaders
-  use the chunk index since EVT172 (`--flat-raw`). Giving the vertex shaders the same could cut the
-  cost of the non-mesh draws (about 15 ms a frame in Kakariko), by an amount not measured.
+- Compute shaders with raw memory reads still have EVT164's helpers; EVT203 gave the vertex and
+  pixel shaders `flat_raw` (3.5 to 5 ms a frame) and left them out.
 - The foliage distances of scenes that set their own (LodSetting_hh in their ResFoliageScene file)
   and the grass density (+0x68 of the foliage object, 50.0) are not reached by EVT201's patches.
 - The depth prepass cannot simply go (EVT200's notes).
