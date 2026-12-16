@@ -47,7 +47,7 @@ Each is documented in `docs/engine-switches.md`, with host tests in `tests/test_
 
 | # | PR | Switch | From | Status |
 |---|---|---|---|---|
-| 9 | Handheld settings when docked | `game_mode = handheld` | EVT166 | later |
+| 9 | Handheld settings when docked | `game_mode = handheld` | EVT166 | ready: `pr/game-mode-handheld` |
 | 10 | Priority after a graphics wait | `caller_priority` | EVT168 | later |
 | 11 | Convert textures at their bind | `tex_bind_convert` (found by WhiteCoreWebUI) | EVT178 | later |
 | 12 | Copy and compute waits | `gpu_copy_sync`, `gpu_compute_wait`, `gpu_cond_wait` | EVT135-141 | later |
