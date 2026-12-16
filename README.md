@@ -166,8 +166,9 @@ Nintendo. Game names belong to their owners.
   byte order when the game fills them without a flush (EVT178)
   ([issue #1](https://github.com/arthur-moebios/Ounce2NX/issues/1)); and
   memory brought in for a thread that faults inside a preemption-free
-  section, outside the exception, and packed memory moved to a file on the
-  SD card
+  section, outside the exception, packed memory moved to a file on the
+  SD card, and the runtime's own memory left out of what the game is told
+  (EVT199)
   ([2e96055](https://github.com/WhiteCoreWebUI/Ounce2NX/commit/2e96055))
 - [robbcocco](https://github.com/robbcocco): the IPC buffers a request in
   flight keeps from memory passes

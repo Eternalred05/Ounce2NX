@@ -2545,3 +2545,23 @@ questions: does the scene follow the smaller sizes down, what does that give in 
 picture still fill the screen. Only the profile changed: no new runtime, title or shader pack.
 
 **Result.** Not tested yet.
+
+The console run (frames 1-4216, handheld, GPU at 614 MHz): the scene followed the smaller size
+down, 427x240 in every summary after the first (569x320 up to EVT197). It did not get faster in
+play: 32 to 52 ms between presents in the busy summaries, with the GPU busy 22 to 43 ms a frame,
+as before. The mesh shaders alone took about 10 ms a frame (7821 batched mesh draws at 471 us and
+3616 alone at 240 us in the last summary's 452 frames). Zelda's GPU time goes to work that does
+not follow the pixels (emulated mesh shaders, the light lists and fog volumes in compute, vertex
+work), as WhiteCoreWebUI's test at 285x160 showed in #1; Bananza's does.
+
+### EVT199 (12-16)
+
+**Change.** The runtime notes its own used memory (GetInfo 7 and 22) right before the game's
+modules load, and lazy memory leaves it out of the used and total memory the game is told
+(`o2n_gate_note_own_use` and `less_own` in `src/runtime/gate.c`, from WhiteCoreWebUI's
+switch1-4gb fork, 2e96055). The game then sees only its own use, as on a Switch 2; the free
+memory it is told stays the same. `memory_used_trim_mib` goes back to 0: with the fixed 8 MiB,
+any growth of the runtime before the game sizes its heap could stop the boot again (WhiteCoreWebUI
+needed 64 with his own changes). The sizes stay as in EVT198.
+
+**Result.** Not tested yet.

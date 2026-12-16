@@ -2222,6 +2222,7 @@ int o2n_boot(const O2nConfig *cfg, const O2nGameInfo *gi, const char *game,
     }
     const O2nModuleLayout *last = &g_b.lay.mod[g_b.lay.count - 1];
     uint64_t modules_end = last->offset + last->size;
+    o2n_gate_note_own_use();
     log_memory("before load");
     o2n_logfile_pump();
 
