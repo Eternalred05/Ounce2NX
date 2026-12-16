@@ -2588,4 +2588,12 @@ that EVT144's `lequal` drew as black boxes. Its depth-only draws (vertex shader 
 the empty pixel shader 00ce4088, and the mesh shaders with ea1bf96b) took about 5.6 ms of
 EVT198's timed frame.
 
-**Result.** Not tested yet.
+**Result.** The trees are back, and the player found it still slow. Handheld on battery (GPU at
+614 MHz), Object detail at Lower: from frame 1801 to 14994 one place held 78 to 80 ms a frame, the
+GPU busy 78 ms. In its timed frames the colour pass took 36 ms and the depth prepass 24, with
+1100 draws each; the mesh draws 32 ms of it. The leaves and plants drawn again are 19 ms a frame:
+fed302d7 7.2 ms and its depth twin d98076e4 5.5 (115,000 vertices each), edeefae4 4.4 and
+a934ed1a 2.3 (101,000 each). They are the foliage system's, not models with levels, so Object
+detail does not reach them; the terrain's mesh draw (101ecb32) showed 7.4 ms for 1248 vertices.
+Next: the foliage distance and grass density of hotoni's Graphics-Menu (Hookshot's
+`host/oot_gfx.c`: the foliage parameters' eight floats at +0x38 and the grass density at +0x68).
