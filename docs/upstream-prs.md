@@ -48,7 +48,7 @@ Each is documented in `docs/engine-switches.md`, with host tests in `tests/test_
 | # | PR | Switch | From | Status |
 |---|---|---|---|---|
 | 9 | Handheld settings when docked | `game_mode = handheld` | EVT166 | open: [#78](https://github.com/traumzip/Ounce2NX/pull/78) |
-| 10 | Priority after a graphics wait | `caller_priority` | EVT168 | later |
+| 10 | Priority after a graphics wait | `caller_priority` | EVT168 | open: [#79](https://github.com/traumzip/Ounce2NX/pull/79) |
 | 11 | Convert textures at their bind | `tex_bind_convert` (found by WhiteCoreWebUI) | EVT178 | later |
 | 12 | Copy and compute waits | `gpu_copy_sync`, `gpu_compute_wait`, `gpu_cond_wait` | EVT135-141 | later |
 | 13 | Mesh draw cuts | `gpu_mesh_task_args`, `gpu_mesh_indexed`, `gpu_mesh_cull`, `gpu_mesh_batch` (one PR each; check which games use mesh shaders) | EVT130-177 | later |
