@@ -1,6 +1,6 @@
 # Pull requests for upstream (traumzip/Ounce2NX)
 
-This fork has grown large: about 170 commits over upstream's v0.1.5, most of them made while
+This fork has grown large: about 170 commits over upstream's v0.1.5 (256 changed files), most of them made while
 getting Zelda: Ocarina of Time to run. This page splits what could go back into small pull
 requests, the way upstream's maintainer asked for them (issue #39, 2026-12-16):
 
@@ -25,49 +25,149 @@ one change ported onto it, not a cherry-pick. Nothing here includes game data.
 
 ## The queue
 
-Status: **ready** (branch made, waiting for a console test), **tested** (PR can be opened),
-**open** (PR link), **later** (not ported yet), **no** (stays in the fork).
+Every PR is a branch `pr/<name>` from v0.1.5 on this fork. None has run on a console as a
+port yet; each says so and gives the fork's Zelda evidence. "Draft" means it waits on the
+mesh questions in issue #39. Stacked PRs say so in their text.
 
 ### Runtime fixes, on for every game
 
-| # | PR | What it fixes | From | Status |
-|---|---|---|---|---|
-| 1 | Misaligned atomics | A game's atomic on an address that is not aligned faults on the Switch 1; the runtime emulates it (`src/runtime/misalign.c`, `tests/misalign_aarch64.c`). | EVT52-56 | open: [#90](https://github.com/traumzip/Ounce2NX/pull/90) |
-| 2 | PACGA rewrite | `pacga` is not on the Switch 1's CPU; the rewrite gives the same result (`tests/rewrite_pacga_aarch64.c`). | early | open: [#91](https://github.com/traumzip/Ounce2NX/pull/91) |
-| 3 | CASP register pairs | The CASP rewrite for every register pair (`tests/rewrite_casp_aarch64.c`, `tests/test_casp_registers.py`). Check against upstream's own CASP rewrite first. | early | not needed: v0.1.5's CASP rewrite passes both of the fork's CASP tests |
-| 4 | Pinned threads | A thread the kernel pins (svc 0x36) may call almost no SVC; the runtime's wait moves outside the exception (`tests/status_locks.c`). Stops "Undefined System Call" kills. | EVT43-44, EVT169 | not needed: v0.1.5 has its own fix (`pinfault.c`); the status lines' locks it showed are open as [#87](https://github.com/traumzip/Ounce2NX/pull/87) |
-| 5 | Leave the runtime's own memory out | Lazy memory leaves the runtime's own use out of the used and total memory the game is told (from WhiteCoreWebUI's fork). Games that check their budget at boot see only their own. Ask WhiteCoreWebUI whether they want to send it. | EVT199 | later |
-| 6 | Copy engine ordering | Copy-engine work is ordered against the 3D work around it, so a copy cannot land under a draw that reads it. | EVT125, EVT141 | open: [#86](https://github.com/traumzip/Ounce2NX/pull/86), with `gpu_copy_sync` |
-| 7 | Conditional rendering on the GPU | NVN conditional rendering is done on the GPU instead of the CPU. | EVT126, EVT137-138 | open: [#92](https://github.com/traumzip/Ounce2NX/pull/92), with `gpu_cond_wait` |
-| 8 | Command memory from the game's request | deko3d queue command memory is sized from what the game asks for, and a queue's ring spills when its GPU is held. | EVT112, EVT116, EVT132-133, EVT149 | open: [#88](https://github.com/traumzip/Ounce2NX/pull/88) (channel ring, queue memory), [#89](https://github.com/traumzip/Ounce2NX/pull/89) (ring spill) |
+| PR | What |
+|---|---|
+| [#90](https://github.com/traumzip/Ounce2NX/pull/90) | Misaligned atomics emulated |
+| [#91](https://github.com/traumzip/Ounce2NX/pull/91) | PACGA rewrite (prefer P4rfa1t's #62, QARMA5-64) |
+| [#87](https://github.com/traumzip/Ounce2NX/pull/87) | Status lines without locks |
+| [#115](https://github.com/traumzip/Ounce2NX/pull/115) | Display HDR/VRR queries answered fully |
+| [#116](https://github.com/traumzip/Ounce2NX/pull/116) | hid command 220 answered locally (the ocarina) |
+| [#117](https://github.com/traumzip/Ounce2NX/pull/117) | bsd:s clones share one session (console fatal) |
+| [#118](https://github.com/traumzip/Ounce2NX/pull/118) | Switch 2-only services answered NotRegistered at once |
+| [#119](https://github.com/traumzip/Ounce2NX/pull/119) | Texel writes on the texel queue |
+| [#120](https://github.com/traumzip/Ounce2NX/pull/120) | Every game queue checked for a channel error |
+| [#121](https://github.com/traumzip/Ounce2NX/pull/121) | Stop retrying a refused submission on a failed channel |
+| [#122](https://github.com/traumzip/Ounce2NX/pull/122) | Crash report from inside an SDK section |
+| [#123](https://github.com/traumzip/Ounce2NX/pull/123) | x0's vtable in the crash log |
+| [#125](https://github.com/traumzip/Ounce2NX/pull/125) | Graphics service deadline 90 s |
+| [#126](https://github.com/traumzip/Ounce2NX/pull/126) | Descriptors of a finalized pool point at the placeholder |
+| [#127](https://github.com/traumzip/Ounce2NX/pull/127) | Kept compute constant slots age out |
+| [#128](https://github.com/traumzip/Ounce2NX/pull/128) | Texture slots from a bitmap |
+| [#129](https://github.com/traumzip/Ounce2NX/pull/129) | GPU span index grows past 4096 |
+| [#130](https://github.com/traumzip/Ounce2NX/pull/130) | Table blocks from the GPU arena |
+| [#131](https://github.com/traumzip/Ounce2NX/pull/131) | Heap falls back to the GPU arena (on #130) |
+| [#132](https://github.com/traumzip/Ounce2NX/pull/132) | Stand-in block retried, plus `gpu_standin_early` |
+| [#133](https://github.com/traumzip/Ounce2NX/pull/133) | Lazy self-test: load fault and FPSR/FPCR |
+| [#136](https://github.com/traumzip/Ounce2NX/pull/136) | In-flight IPC buffers kept from reclaims (robbcocco) |
 
 ### Switches, off unless a profile sets them
 
-Each is documented in `docs/engine-switches.md`, with host tests in `tests/test_config_switches.py`.
-
-| # | PR | Switch | From | Status |
-|---|---|---|---|---|
-| 9 | Handheld settings when docked | `game_mode = handheld` | EVT166 | open: [#78](https://github.com/traumzip/Ounce2NX/pull/78) |
-| 10 | Priority after a graphics wait | `caller_priority` | EVT168 | open: [#79](https://github.com/traumzip/Ounce2NX/pull/79) |
-| 11 | Convert textures at their bind | `tex_bind_convert` (found by WhiteCoreWebUI) | EVT178 | open: [#81](https://github.com/traumzip/Ounce2NX/pull/81) |
-| 12 | Copy and compute waits | `gpu_compute_wait`; `gpu_cond_wait` goes with #7 and `gpu_copy_sync` with #6, which they need | EVT135-141 | `gpu_compute_wait` [#82](https://github.com/traumzip/Ounce2NX/pull/82), `gpu_copy_sync` [#86](https://github.com/traumzip/Ounce2NX/pull/86), `gpu_cond_wait` [#92](https://github.com/traumzip/Ounce2NX/pull/92) |
-| 13 | Mesh draw cuts | `gpu_mesh_task_args`, `gpu_mesh_indexed`, `gpu_mesh_cull`, `gpu_mesh_batch` (one PR each; check which games use mesh shaders) | EVT130-177 | later |
-| 14 | Pass timing | `gpu_draw_timing`, `gpu_queue_times` (one PR each) | EVT118, EVT168 | open: [#83](https://github.com/traumzip/Ounce2NX/pull/83), [#84](https://github.com/traumzip/Ounce2NX/pull/84) |
-
-### Overlaps with upstream: talk first
-
-| PR | Why not as it is |
+| PR | What |
 |---|---|
-| LZ4 memory packing (`memory_pack*`, `memory_oom_wait`) | Upstream's RAM compression does the same job; the merge keeps one or the other per run. Measure both on one game before proposing anything. |
-| RomFS image (`tools/host/o2n_romfs_image.c`) | Upstream 0.1.5 packs many-file games into a few big files too. |
-| Raw-address table for shaders (`xlate-host.json`, `o2nGlobal*`) | Upstream has its own raw window; only Zelda uses the table. |
+| [#78](https://github.com/traumzip/Ounce2NX/pull/78) | `game_mode` |
+| [#79](https://github.com/traumzip/Ounce2NX/pull/79) | `caller_priority` |
+| [#81](https://github.com/traumzip/Ounce2NX/pull/81) | `tex_bind_convert` (WhiteCoreWebUI) |
+| [#82](https://github.com/traumzip/Ounce2NX/pull/82) | `gpu_compute_wait` |
+| [#83](https://github.com/traumzip/Ounce2NX/pull/83) | `gpu_draw_timing` |
+| [#84](https://github.com/traumzip/Ounce2NX/pull/84) | `gpu_queue_times` |
+| [#86](https://github.com/traumzip/Ounce2NX/pull/86) | `gpu_copy_barrier`, `gpu_copy_sync` |
+| [#88](https://github.com/traumzip/Ounce2NX/pull/88) | `gpu_channel_entries`, `gpu_queue_memory` |
+| [#89](https://github.com/traumzip/Ounce2NX/pull/89) | ring spill |
+| [#92](https://github.com/traumzip/Ounce2NX/pull/92) | `gpu_render_condition = draws`, `gpu_cond_wait` |
+| [#96](https://github.com/traumzip/Ounce2NX/pull/96) | cube faces |
+| [#97](https://github.com/traumzip/Ounce2NX/pull/97) | `gpu_probe_every` (on #96) |
+| [#98](https://github.com/traumzip/Ounce2NX/pull/98) | `temporary_storage` |
+| [#99](https://github.com/traumzip/Ounce2NX/pull/99) | `memory_game_budget_mib` |
+| [#100](https://github.com/traumzip/Ounce2NX/pull/100) | `memory_used_trim_mib` |
+| [#101](https://github.com/traumzip/Ounce2NX/pull/101) | `memory_hide_runtime` (WhiteCoreWebUI's idea) |
+| [#102](https://github.com/traumzip/Ounce2NX/pull/102) | `gpu_pool_parts` |
+| [#103](https://github.com/traumzip/Ounce2NX/pull/103) | `gpu_map_buffer_headroom_mib` |
+| [#104](https://github.com/traumzip/Ounce2NX/pull/104) | `gpu_data_invalidate` |
+| [#105](https://github.com/traumzip/Ounce2NX/pull/105) | `gpu_readback_cached` |
+| [#106](https://github.com/traumzip/Ounce2NX/pull/106) | `gpu_clear_known` (on #92) |
+| [#107](https://github.com/traumzip/Ounce2NX/pull/107) | `gpu_flow_half` (+ `_shaders`) |
+| [#108](https://github.com/traumzip/Ounce2NX/pull/108) | `gpu_light_cap` (+ `_offset`) |
+| [#109](https://github.com/traumzip/Ounce2NX/pull/109) | `gpu_fog_grid` (+ layout keys) |
+| [#124](https://github.com/traumzip/Ounce2NX/pull/124) | `gpu_event_equal_wait` |
+| [#134](https://github.com/traumzip/Ounce2NX/pull/134) | `gpu_event_wake` |
+| [#135](https://github.com/traumzip/Ounce2NX/pull/135) | `reclaim_section_wait` |
+| [#137](https://github.com/traumzip/Ounce2NX/pull/137) | `gpu_vpool_zero_drop` |
+| [#138](https://github.com/traumzip/Ounce2NX/pull/138) | `texture_own_blocks` |
+| [#139](https://github.com/traumzip/Ounce2NX/pull/139) | `gpu_map_vpool_headroom_mib` |
+| [#140](https://github.com/traumzip/Ounce2NX/pull/140) | `cpu_boost_mode` |
+| [#141](https://github.com/traumzip/Ounce2NX/pull/141) | `shader_dumps` |
+| [#142](https://github.com/traumzip/Ounce2NX/pull/142) | `ipc_trace = all` logs RomFS reads |
+
+The fork hard-codes the Zelda data of `gpu_flow_half`, `gpu_light_cap` and `gpu_fog_grid`; the
+PRs move it to game.ini keys, which the Zelda profile PR sets.
+
+### Mesh shaders (drafts, stacked in order)
+
+| PR | What |
+|---|---|
+| [#110](https://github.com/traumzip/Ounce2NX/pull/110) | 0/4 emit_shader split |
+| [#111](https://github.com/traumzip/Ounce2NX/pull/111) | 1/4 tools: extract, translate, pack |
+| [#112](https://github.com/traumzip/Ounce2NX/pull/112) | 2/4 DrawMeshTasks |
+| [#113](https://github.com/traumzip/Ounce2NX/pull/113) | 3/4 task shaders |
+| [#114](https://github.com/traumzip/Ounce2NX/pull/114) | 4/4 lighter barriers |
+| [#145](https://github.com/traumzip/Ounce2NX/pull/145) | `gpu_mesh_indexed` |
+| [#146](https://github.com/traumzip/Ounce2NX/pull/146) | `gpu_mesh_task_args` |
+| [#147](https://github.com/traumzip/Ounce2NX/pull/147) | `gpu_mesh_cull` |
+| [#148](https://github.com/traumzip/Ounce2NX/pull/148) | `gpu_mesh_cond` |
+| [#149](https://github.com/traumzip/Ounce2NX/pull/149) | `gpu_mesh_batch` |
+| [#150](https://github.com/traumzip/Ounce2NX/pull/150) | `gpu_skip` for mesh draws |
+| [#151](https://github.com/traumzip/Ounce2NX/pull/151) | `gpu_skip_shadow` |
+
+### Host tools
+
+| PR | What |
+|---|---|
+| [#152](https://github.com/traumzip/Ounce2NX/pull/152) | `--gfx-scratch-max` |
+| [#153](https://github.com/traumzip/Ounce2NX/pull/153) | shaders.ini profile (on #152) |
+| [#154](https://github.com/traumzip/Ounce2NX/pull/154) | zstd dictionaries |
+| [#155](https://github.com/traumzip/Ounce2NX/pull/155) | ZBIC NSO decoding |
+| [#156](https://github.com/traumzip/Ounce2NX/pull/156) | HMMA helper as a loop |
+| [#157](https://github.com/traumzip/Ounce2NX/pull/157) | register texture offsets in GLSL |
+| [#158](https://github.com/traumzip/Ounce2NX/pull/158) | uam: bound image atomics (Bananza has the bug too) |
+
+### Docs
+
+| PR | What |
+|---|---|
+| [#143](https://github.com/traumzip/Ounce2NX/pull/143) | game pages |
+| [#144](https://github.com/traumzip/Ounce2NX/pull/144) | engine switches page |
 
 ### The Zelda profile
 
-`games/oot-test`, as one PR once the runtime parts it needs are in: profile.ini, romfs.ini,
-patches, notes. Its PROGRESS.md and pictures stay in the fork.
+`games/oot-test` as one draft PR once the parts above are in, with each key naming its PR.
+Its PROGRESS.md and pictures stay in the fork.
+
+## Not proposed, and why
+
+Branches marked (pushed) are on this fork without a PR.
+
+- Already in v0.1.5: CASP register pairs; pinned-thread wait (`pinfault.c`); program bound with
+  only its own kind; agl SHAB/NDSR scanning; the list-entry cap (v0.1.5 splits at 512).
+- Covered by others' open PRs: in-flight Map/UnmapPhysicalMemory (#57); extractor speed-up (#10);
+  uam early return and negative multiply (#52).
+- No evidence or no gain: thread-limit boost (pushed; `96 -> 96` in every Zelda log, and it
+  would raise later apps' limit too); push-constant block as 32 bits (pushed; no known case);
+  draw pools fallback (pushed; never seen acting); memory callbacks switch (EVT63 gave nothing);
+  `gpu_depth_equal` (pushed; `lequal` drew black shapes); `gpu_map_small_headroom_mib` (pushed;
+  negative, EVT158); `memory_reserve_mib` (pushed; no profile used it); `gpu_pool_share_kib`;
+  `gpu_mesh_thin`; `gpu_zcull = on` (v0.1.5 takes `all`).
+- Needs more: supervisor pace while out of memory (with the fork's OOM wait only);
+  game-thread objects without FP (pushed; identical binary today, overlaps #57/#58); uam
+  barrier allocator and `--o2n-fast` (console runs first; `--o2n-fast` needs the allocator).
+- Talk first, see below.
+
+### Overlaps with upstream: talk first
+
+| Piece | Why not as it is |
+|---|---|
+| LZ4 memory packing (`memory_pack*`, `memory_oom_wait`, `memory_backoff_ms`) | Upstream's RAM compression and P4rfa1t's #58 do the same job. Measure both on one game first. |
+| RomFS image and romfs-prep | Upstream 0.1.5 packs many-file games into a few big files too. |
+| Raw-address table, rawflat, shader prekey | Upstream has its own raw window (and P4rfa1t's #60); only Zelda uses these. |
+| Upscaler replacement, `gpu_black_watch`, `gpu_mesh_hidden`/`gpu_mesh_light` | Large, and hard-code Zelda shader keys; would need game.ini key lists first. |
 
 ## What stays in the fork
 
-The Zelda research tools and diagnostics (stall reports, pass mosaic, NaN hunt, shader bisect,
-probes), and everything under `docs/zelda-evt/`.
+The Zelda research tools and diagnostics (wait timeline, stall reports, census, pass mosaic,
+NaN hunt, D-pad hotkeys, drawfix, shader bisect, probes), HANDOFF and PROGRESS notes, and
+everything under `docs/zelda-evt/`.
