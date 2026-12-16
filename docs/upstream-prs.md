@@ -49,10 +49,10 @@ Each is documented in `docs/engine-switches.md`, with host tests in `tests/test_
 |---|---|---|---|---|
 | 9 | Handheld settings when docked | `game_mode = handheld` | EVT166 | open: [#78](https://github.com/traumzip/Ounce2NX/pull/78) |
 | 10 | Priority after a graphics wait | `caller_priority` | EVT168 | open: [#79](https://github.com/traumzip/Ounce2NX/pull/79) |
-| 11 | Convert textures at their bind | `tex_bind_convert` (found by WhiteCoreWebUI) | EVT178 | later |
-| 12 | Copy and compute waits | `gpu_copy_sync`, `gpu_compute_wait`, `gpu_cond_wait` | EVT135-141 | later |
+| 11 | Convert textures at their bind | `tex_bind_convert` (found by WhiteCoreWebUI) | EVT178 | open: [#81](https://github.com/traumzip/Ounce2NX/pull/81) |
+| 12 | Copy and compute waits | `gpu_compute_wait`; `gpu_cond_wait` goes with #7 and `gpu_copy_sync` with #6, which they need | EVT135-141 | `gpu_compute_wait` open: [#82](https://github.com/traumzip/Ounce2NX/pull/82); the other two later |
 | 13 | Mesh draw cuts | `gpu_mesh_task_args`, `gpu_mesh_indexed`, `gpu_mesh_cull`, `gpu_mesh_batch` (one PR each; check which games use mesh shaders) | EVT130-177 | later |
-| 14 | Pass timing | `gpu_queue_times`, `gpu_draw_timing` | EVT118, EVT168 | later |
+| 14 | Pass timing | `gpu_draw_timing`, `gpu_queue_times` (one PR each) | EVT118, EVT168 | open: [#83](https://github.com/traumzip/Ounce2NX/pull/83), [#84](https://github.com/traumzip/Ounce2NX/pull/84) |
 
 ### Overlaps with upstream: talk first
 
