@@ -46,7 +46,8 @@ This fork works toward the Switch 2's Zelda: Ocarina of Time. Status on
   Field and the market run at 15 to 29 fps.
 - **The author's research ideas are done for now.** What is left untried is
   listed at the end of [PROGRESS.md](games/oot-test/PROGRESS.md#where-this-stands-12-16).
-  Pull requests are welcome.
+  Pull requests are welcome. What could go back upstream, split into small
+  PRs: [docs/upstream-prs.md](docs/upstream-prs.md).
 
 More about it:
 
