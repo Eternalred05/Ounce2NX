@@ -2531,3 +2531,17 @@ No frame was timed with the D-pad in this run.
 frame in Kakariko (EVT195).
 
 **Result.** Not tested yet.
+
+### EVT198 (12-16)
+
+**Change.** The output picture goes from 1280x720 to 1024x576 and the 3D's largest size from
+1280x720 to 960x540 (`patches/50-output-720p.ini`: the output at main+0x1202ee0/e4 and its copy at
+main+0x31f39f4/f8; the float constants at main+0xe8303c/44 and the base copy at main+0x31f3a00/04).
+The runtime stretches the picture to the screen. Donkey Kong Bananza's upstream profile runs
+smoothly at 1024x576 with its scene down to 960x540, through its `scene_size` lines and NDSR rate
+hook; Zelda has neither its renderer size getters nor that controller, so these sizes are the
+nearest knobs. Up to EVT197 the game drew its scene at 569x320 inside the 1280x720 targets. The
+questions: does the scene follow the smaller sizes down, what does that give in fps, and does the
+picture still fill the screen. Only the profile changed: no new runtime, title or shader pack.
+
+**Result.** Not tested yet.
