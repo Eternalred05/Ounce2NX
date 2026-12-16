@@ -32,14 +32,14 @@ Status: **ready** (branch made, waiting for a console test), **tested** (PR can 
 
 | # | PR | What it fixes | From | Status |
 |---|---|---|---|---|
-| 1 | Misaligned atomics | A game's atomic on an address that is not aligned faults on the Switch 1; the runtime emulates it (`src/runtime/misalign.c`, `tests/misalign_aarch64.c`). | EVT52-56 | later |
-| 2 | PACGA rewrite | `pacga` is not on the Switch 1's CPU; the rewrite gives the same result (`tests/rewrite_pacga_aarch64.c`). | early | later |
-| 3 | CASP register pairs | The CASP rewrite for every register pair (`tests/rewrite_casp_aarch64.c`, `tests/test_casp_registers.py`). Check against upstream's own CASP rewrite first. | early | later |
+| 1 | Misaligned atomics | A game's atomic on an address that is not aligned faults on the Switch 1; the runtime emulates it (`src/runtime/misalign.c`, `tests/misalign_aarch64.c`). | EVT52-56 | open: [#90](https://github.com/traumzip/Ounce2NX/pull/90) |
+| 2 | PACGA rewrite | `pacga` is not on the Switch 1's CPU; the rewrite gives the same result (`tests/rewrite_pacga_aarch64.c`). | early | open: [#91](https://github.com/traumzip/Ounce2NX/pull/91) |
+| 3 | CASP register pairs | The CASP rewrite for every register pair (`tests/rewrite_casp_aarch64.c`, `tests/test_casp_registers.py`). Check against upstream's own CASP rewrite first. | early | not needed: v0.1.5's CASP rewrite passes both of the fork's CASP tests |
 | 4 | Pinned threads | A thread the kernel pins (svc 0x36) may call almost no SVC; the runtime's wait moves outside the exception (`tests/status_locks.c`). Stops "Undefined System Call" kills. | EVT43-44, EVT169 | not needed: v0.1.5 has its own fix (`pinfault.c`); the status lines' locks it showed are open as [#87](https://github.com/traumzip/Ounce2NX/pull/87) |
 | 5 | Leave the runtime's own memory out | Lazy memory leaves the runtime's own use out of the used and total memory the game is told (from WhiteCoreWebUI's fork). Games that check their budget at boot see only their own. Ask WhiteCoreWebUI whether they want to send it. | EVT199 | later |
 | 6 | Copy engine ordering | Copy-engine work is ordered against the 3D work around it, so a copy cannot land under a draw that reads it. | EVT125, EVT141 | open: [#86](https://github.com/traumzip/Ounce2NX/pull/86), with `gpu_copy_sync` |
 | 7 | Conditional rendering on the GPU | NVN conditional rendering is done on the GPU instead of the CPU. | EVT126, EVT137-138 | later |
-| 8 | Command memory from the game's request | deko3d queue command memory is sized from what the game asks for, and a queue's ring spills when its GPU is held. | EVT112, EVT116, EVT132-133, EVT149 | later |
+| 8 | Command memory from the game's request | deko3d queue command memory is sized from what the game asks for, and a queue's ring spills when its GPU is held. | EVT112, EVT116, EVT132-133, EVT149 | open: [#88](https://github.com/traumzip/Ounce2NX/pull/88) (channel ring, queue memory), [#89](https://github.com/traumzip/Ounce2NX/pull/89) (ring spill) |
 
 ### Switches, off unless a profile sets them
 
