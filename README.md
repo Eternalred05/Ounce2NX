@@ -24,7 +24,7 @@ The desktop app shows experimental games. To hide them, set
 ## Zelda: Ocarina of Time (this fork)
 
 This fork works toward the Switch 2's Zelda: Ocarina of Time. Status on
-2026-12-16 (EVT203):
+2026-12-16 (EVT204):
 
 - **Works:** the game boots, plays its movies, loads saves and plays. The
   menus and the 3D picture are right; `language = pt-BR` in its game.ini
@@ -41,8 +41,9 @@ This fork works toward the Switch 2's Zelda: Ocarina of Time. Status on
 - **Cut for speed:** grass, plants and ivy, rain, the 1000x1000 shadow maps;
   fewer lights, fog cells and environment map faces. The trees' leaves are
   drawn. The settings app has Object detail and Foliage distance rows
-  (EVT200, EVT201); keep them at Lower and Game's choice, as Lowest loses
-  water.
+  (EVT200, EVT201), and a Frame rate row (EVT204: adaptive 20/30/60). Keep
+  detail at Lower, as Lowest loses water. Docked (GPU at 922 MHz), Hyrule
+  Field and the market run at 15 to 29 fps.
 - **The author's research ideas are done for now.** What is left untried is
   listed at the end of [PROGRESS.md](games/oot-test/PROGRESS.md#where-this-stands-12-16).
   Pull requests are welcome.
