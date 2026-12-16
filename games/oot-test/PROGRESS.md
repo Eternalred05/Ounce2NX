@@ -2597,3 +2597,23 @@ a934ed1a 2.3 (101,000 each). They are the foliage system's, not models with leve
 detail does not reach them; the terrain's mesh draw (101ecb32) showed 7.4 ms for 1248 vertices.
 Next: the foliage distance and grass density of hotoni's Graphics-Menu (Hookshot's
 `host/oot_gfx.c`: the foliage parameters' eight floats at +0x38 and the grass density at +0x68).
+
+The same place (Kakariko, as the five runs before) with Object detail at Lowest: 34 to 48 ms a
+frame over the windows (GPU busy 35 to 50), against 78 to 80 at Lower. In the timed frames each
+scene pass had about 600 draws (1100 at Lower) and the leaves' mesh draw 46,600 vertices (115,000),
+the plants' 23,800 (101,000). The camera was not still this time, so part of it may be the view.
+
+### EVT201 (12-16)
+
+**Change.** The Foliage distance row (`patches/85-foliage-distance.ini`, plain patches): Game's
+choice, Half (default) or Quarter. The foliage's LOD setting (game__foliage__ResLodSetting, eight
+floats at +0x38..+0x54: Dist_LowTree and the other distances of trees, leaves, ornaments and
+undergrowth) gets its defaults from its constructor (main+0xfea770), as move-wide immediates
+(135, 40, 30, 35, 40, 60, 10, 45); the patches lower each immediate's exponent. A scene's foliage
+file (Foliage/ResFoliageScene in Pack/Foliage.pack.zs) may set some of them in LodSetting and
+LodSetting_hh; Kakariko's sets none, so these are its distances. Kokiri Forest's own handheld
+setting (with HandheldAggressive) is about half of them already; Graveyard, Hyrule Castle and the
+Zora places set their own too, which stay. These are the objects Hookshot's Foliage distance slider
+scales every frame (host/oot_gfx.c, from hotoni's Graphics-Menu); there the defaults are enough.
+
+**Result.** Not tested yet.
